@@ -1,4 +1,4 @@
-console.log('🚀 PICKCAT Plus (稳定悬浮版) 已启动');
+console.log('🚀 pickcat plus PRO 已启动');
 
 // ==========================================
 // 模块 0：核心数据配置与通信
@@ -14,7 +14,7 @@ let config = {
     bgBase64: '',
     cursorStyle: 'default',
     customCursor: '',
-    widgets: []
+    widgets: [],
 };
 
 function safeGetURL(path) {
@@ -255,21 +255,111 @@ function applyBackground(bgUrl, bgBase64, maskEnabled) {
     }
 }
 
-// 替换站点左上角 PICKCAT logo：直接换掉品牌链接里的 <img> src
-// 站点是 SPA，logo 可能随路由/主题重渲，所以也挂在 body 变更的 observer 里补一枪
-function applyLogo(logo) {
-    const sel = 'a[href="/"] img[src*="pickcat-logo"], img[src*="pickcat-logo"]';
-    const v = (logo && String(logo).trim()) ? String(logo).trim() : '';
-    document.querySelectorAll(sel).forEach((img) => {
-        if (v) {
-            if (!img.getAttribute('data-pickcat-orig-src')) img.setAttribute('data-pickcat-orig-src', img.src);
-            if (img.src !== v) img.src = v;
-            img.style.objectFit = 'contain';
-        } else if (img.hasAttribute('data-pickcat-orig-src')) {
-            img.src = img.getAttribute('data-pickcat-orig-src');
+const SITE_ORIGIN = 'https://pickcat.dao3.fun';
+
+// 把用户贴进来的东西变成能直接用的图片地址：直链 / 站内图床 / 只贴图片 ID / data URI / CSS 值
+function normalizeImgInput(v) {
+    let t = String(v == null ? '' : v).trim();
+    if (!t) return '';
+    t = t.replace(/^[<"'\s]+|[>"'\s]+$/g, '').trim();
+    if (!t) return '';
+    if (/^data:image\//i.test(t)) return t;
+    const md = t.match(/^!?\[([^\]\s]{6,})\]$/);
+    if (md) t = md[1];
+    if (/^(repeating-)?(linear|radial|conic)-gradient\(/i.test(t)) return t;
+    if (/^url\(/i.test(t)) return t;
+    if (/^#[0-9a-fA-F]{3,8}$/.test(t)) return t;
+    if (/^(rgba?|hsla?|oklch|oklab|lab|lch|color)\(/i.test(t)) return t;
+    const m = t.match(/^(?:https?:\/\/(?:www\.)?pickcat\.dao3\.fun)?\/?(?:api\/v1\/)?files\/([A-Za-z0-9_-]{6,})\/?$/i);
+    if (m) return SITE_ORIGIN + '/api/v1/files/' + m[1];
+    if (/^[A-Za-z0-9_-]{6,}$/.test(t) && t.indexOf('.') < 0) return SITE_ORIGIN + '/api/v1/files/' + t;
+    if (/^\/\//.test(t)) return 'https:' + t;
+    if (/^\//.test(t)) return SITE_ORIGIN + t;
+    if (!/^https?:\/\//i.test(t)) return 'https://' + t;
+    return t;
+}
+
+function logoValueText(v) {
+    const t = String(v || '');
+    if (!t) return '未设置';
+    if (t.startsWith('data:')) return '已设置（上传的图片）';
+    if (t.indexOf('/api/v1/files/') >= 0) return '已设置（站内图床）';
+    return '已设置（外部链接）';
+}
+
+function logoPair() {
+    const single = normalizeImgInput(config.logo || '');
+    if (!config.logoSplit) return { light: single, dark: single };
+    const L = normalizeImgInput(config.logoLight || config.logoDark || config.logo || '');
+    const D = normalizeImgInput(config.logoDark || config.logoLight || config.logo || '');
+    return { light: L, dark: D };
+}
+
+function compressImageFile(file, maxWidth, cb) {
+    if (!file) { cb(''); return; }
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+        const img = new Image();
+        img.onload = () => {
+            try {
+                const canvas = document.createElement('canvas');
+                const limit = maxWidth || 512;
+                let width = img.width, height = img.height;
+                if (width > limit) { height = Math.round((height * limit) / width); width = limit; }
+                canvas.width = width; canvas.height = height;
+                canvas.getContext('2d').drawImage(img, 0, 0, width, height);
+                cb(canvas.toDataURL('image/png'));
+            } catch (e) { cb(''); }
+        };
+        img.onerror = () => cb('');
+        img.src = ev.target.result;
+    };
+    reader.onerror = () => cb('');
+    reader.readAsDataURL(file);
+}
+
+// 替换站点左上角 PICKCAT logo：支持明暗两套（站点亮/暗是两张 <img>）
+// SPA 会随路由/主题重渲，observer 每轮都重新扫一遍；原 src 存在属性里以便还原
+function applyLogo() {
+    const SEL = 'a[href="/"] img[src*="pickcat-logo"], img[src*="pickcat-logo"]';
+    const OWN = 'img[data-pickcat-logo]';
+    const pair = (config.logoOn === false) ? { light: '', dark: '' } : logoPair();
+    const L = (pair.light && String(pair.light).trim()) || '';
+    const D = (pair.dark && String(pair.dark).trim()) || '';
+    const styleEl = document.getElementById('pickcat-logo-style');
+
+    if (!L && !D) {
+        if (styleEl) styleEl.remove();
+        document.querySelectorAll(SEL + ', ' + OWN).forEach((img) => {
+            const orig = img.getAttribute('data-pickcat-orig-src');
+            if (orig === null) return;
+            img.setAttribute('src', orig);
             img.removeAttribute('data-pickcat-orig-src');
+            img.removeAttribute('data-pickcat-logo');
             img.style.objectFit = '';
+        });
+        return;
+    }
+
+    if (!styleEl) {
+        const st = document.createElement('style');
+        st.id = 'pickcat-logo-style';
+        st.textContent = 'a[href="/"] img[src*="pickcat-logo"], img[data-pickcat-logo] { object-fit: contain !important; }';
+        (document.head || document.documentElement).appendChild(st);
+    }
+
+    document.querySelectorAll(SEL + ', ' + OWN).forEach((img) => {
+        if (!img.hasAttribute('data-pickcat-orig-src')) img.setAttribute('data-pickcat-orig-src', img.getAttribute('src') || '');
+        img.setAttribute('data-pickcat-logo', '1');
+        const orig = String(img.getAttribute('data-pickcat-orig-src') || '').toLowerCase();
+        const wantDark = orig.indexOf('dark') >= 0 && orig.indexOf('light') < 0;
+        const v = wantDark ? (D || L) : (L || D);
+        if (v && img.getAttribute('src') !== v) {
+            img.removeAttribute('srcset');
+            img.removeAttribute('sizes');
+            img.setAttribute('src', v);
         }
+        img.style.objectFit = 'contain';
     });
 }
 
@@ -2460,6 +2550,10 @@ const SUFFIXES_KEY = 'pickcat_suffixes_v2';
 const RANDOM_KEY = 'pickcat_random';
 const MODE_KEY = 'pickcat_suffix_mode';
 const TOAST_ENABLED_KEY = 'pickcat_toast_enabled';
+// 文字替换：规则形如 { from: '哈哈', to: '嘿嘿', enabled: true }，from 相同可配多条，随机模式下每次随机取一条
+const REPLACE_KEY = 'pickcat_replace_v2';
+const REPLACE_ENABLED_KEY = 'pickcat_replace_enabled';
+const REPLACE_RANDOM_KEY = 'pickcat_replace_random';
 
 let isSuffixEnabled = false; 
 let isConfigLoaded = false;  
@@ -2468,6 +2562,9 @@ let isToastEnabled = true;
 let suffixesList = [{ text: '喵', enabled: true }];
 let currentMode = 'line'; 
 let lastToastTime = 0; 
+let replaceRules = [];
+let isReplaceEnabled = false;
+let isReplaceRandom = false;
 
 function showToast(text) {
     const now = Date.now();
@@ -2491,12 +2588,16 @@ function showToast(text) {
 
 function initSuffixModule() {
     function loadConfig() {
-        chrome.storage.local.get([SUFFIX_ENABLED_KEY, SUFFIXES_KEY, RANDOM_KEY, MODE_KEY, TOAST_ENABLED_KEY], (result) => {
+        chrome.storage.local.get([SUFFIX_ENABLED_KEY, SUFFIXES_KEY, RANDOM_KEY, MODE_KEY, TOAST_ENABLED_KEY,
+            REPLACE_KEY, REPLACE_ENABLED_KEY, REPLACE_RANDOM_KEY], (result) => {
             isSuffixEnabled = result[SUFFIX_ENABLED_KEY] === true;
             isSuffixRandom = result[RANDOM_KEY] === true;
             isToastEnabled = result[TOAST_ENABLED_KEY] === true;
             currentMode = result[MODE_KEY] || 'line';
             if (Array.isArray(result[SUFFIXES_KEY])) suffixesList = result[SUFFIXES_KEY];
+            isReplaceEnabled = result[REPLACE_ENABLED_KEY] === true;
+            isReplaceRandom = result[REPLACE_RANDOM_KEY] === true;
+            if (Array.isArray(result[REPLACE_KEY])) replaceRules = result[REPLACE_KEY];
             isConfigLoaded = true; 
         });
     }
@@ -2509,6 +2610,9 @@ function initSuffixModule() {
             if (changes[SUFFIXES_KEY]) suffixesList = changes[SUFFIXES_KEY].newValue || [];
             if (changes[RANDOM_KEY]) isSuffixRandom = changes[RANDOM_KEY].newValue === true;
             if (changes[MODE_KEY]) currentMode = changes[MODE_KEY].newValue || 'line';
+            if (changes[REPLACE_ENABLED_KEY]) isReplaceEnabled = changes[REPLACE_ENABLED_KEY].newValue === true;
+            if (changes[REPLACE_RANDOM_KEY]) isReplaceRandom = changes[REPLACE_RANDOM_KEY].newValue === true;
+            if (changes[REPLACE_KEY]) replaceRules = changes[REPLACE_KEY].newValue || [];
         }
     });
 
@@ -2519,6 +2623,28 @@ function initSuffixModule() {
         return isSuffixRandom ? active[Math.floor(Math.random() * active.length)] : active[0];
     }
     function endsWithAnySuffix(text) { return getActiveSuffixes().some(s => text.endsWith(s)); }
+    // 文字替换：普通模式按规则顺序做全量替换；随机模式下同一 from 的多条 to 里每处随机取一个
+    function applyReplace(text) {
+        if (!isReplaceEnabled || !text) return text;
+        const rules = replaceRules.filter(r => r && r.enabled && r.from);
+        if (rules.length === 0) return text;
+        if (isReplaceRandom) {
+            const groups = new Map();
+            rules.forEach((r) => {
+                const list = groups.get(r.from) || [];
+                list.push(r.to || '');
+                groups.set(r.from, list);
+            });
+            let out = text;
+            groups.forEach((tos, from) => {
+                out = out.split(from).map((seg, i) => (i === 0 ? seg : tos[Math.floor(Math.random() * tos.length)] + seg)).join('');
+            });
+            return out;
+        }
+        let out = text;
+        rules.forEach((r) => { out = out.split(r.from).join(r.to || ''); });
+        return out;
+    }
     function setNativeValue(el, value) {
         const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
@@ -2551,8 +2677,10 @@ function initSuffixModule() {
         }
         return null;
     }
-    function processText(text) {
-        if (!text) return text;
+    function processText(rawText) {
+        if (!rawText) return rawText;
+        const text = applyReplace(rawText);
+        if (!isSuffixEnabled) return text;
         const suffix = getOneSuffix();
         if (!suffix) return text;
         if (currentMode === 'sentence') {
@@ -2620,6 +2748,26 @@ function initSuffixModule() {
         }
         return changed;
     }
+    // 只做替换（不补后缀），用于回车前先替换掉旧字，避免后缀插到半截词中间
+    function replaceInEditor(el) {
+        if (!isReplaceEnabled || !el) return false;
+        if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+            const next = applyReplace(el.value);
+            if (next === el.value) return false;
+            setNativeValue(el, next);
+            el.selectionStart = el.selectionEnd = next.length;
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            return true;
+        }
+        if (el.isContentEditable) {
+            const next = applyReplace(el.innerText);
+            if (next === el.innerText) return false;
+            el.innerText = next;
+            el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: '' }));
+            return true;
+        }
+        return false;
+    }
     function doScanAndToast() {
         const activeEditors = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).filter(el => el.offsetHeight > 0 && el.offsetWidth > 0);
         let changed = false;
@@ -2631,20 +2779,23 @@ function initSuffixModule() {
                 }
             });
         }
-        if (isToastEnabled) showToast('✅ 已全局扫描，自动加喵成功！');
+        if (isToastEnabled) showToast(isSuffixEnabled ? '✅ 已全局扫描，自动加喵成功！' : '✅ 已全局扫描，文字替换完成！');
     }
     document.addEventListener('keydown', (e) => {
-        if (!isConfigLoaded || !isSuffixEnabled || e.key !== 'Enter' || e.shiftKey || isSearchPage()) return;
+        if (!isConfigLoaded || (!isSuffixEnabled && !isReplaceEnabled) || e.key !== 'Enter' || e.shiftKey || isSearchPage()) return;
         const el = findEditable(e.target);
-        if (el) insertAtCursor(el);
+        if (el) {
+            replaceInEditor(el);
+            if (isSuffixEnabled) insertAtCursor(el);
+        }
     }, true);
     document.addEventListener('blur', (e) => {
-        if (!isConfigLoaded || !isSuffixEnabled || isSearchPage()) return;
+        if (!isConfigLoaded || (!isSuffixEnabled && !isReplaceEnabled) || isSearchPage()) return;
         const el = findEditable(e.target);
         if (el) ensureAllText(el);
     }, true);
     document.addEventListener('click', (e) => {
-        if (!isConfigLoaded || !isSuffixEnabled || isSearchPage()) return;
+        if (!isConfigLoaded || (!isSuffixEnabled && !isReplaceEnabled) || isSearchPage()) return;
         let isPublishBtn = false;
         const btn = e.target.closest('button, [type="submit"], [role="button"]');
         if (btn) {
@@ -2655,6 +2806,491 @@ function initSuffixModule() {
         const isInteractive = e.target.closest('button, a, input, textarea, [contenteditable="true"], [role="button"]');
         if (isPublishBtn || (isEditorPage && !isInteractive)) doScanAndToast();
     }, true);
+}
+
+// ==========================================
+// 模块 4.6：账号月度总结
+// ------------------------------------------------------------
+// 数据全部走站点自己的同源接口（带登录 Cookie，页面侧 fetch 就能用）：
+//   GET /api/v1/session                          当前账号
+//   GET /api/v1/users/{id}/topics?limit=20       自己发的主题帖 + 浏览/点赞/回复数
+//   GET /api/v1/users/{id}/badges                勋章（带 grantedAt）
+//   GET /api/v1/users/{id}/profile-activities?year=YYYY&limit=50
+//                                               发帖 / 回复 / 升级 动态
+//   GET /api/v1/users/{id}/level-contributions/{year}
+//                                               每日能力/责任/关怀贡献
+//   GET /api/v1/notifications?limit=20&cursor=   被 @ / 被回复 / 被点赞 通知
+// 汇总结果存在 chrome.storage.local，按月份进历史；每月首次访问自动补上上个月。
+// ==========================================
+const SUMMARY_KEY = 'pickcatSummaryHistory';
+const SUMMARY_AUTO_KEY = 'pickcatSummaryAutoMonth';
+const SUMMARY_MAX = 24;
+
+function pcPad(n) { return String(n).padStart(2, '0'); }
+function pcMonthKey(d) { d = d || new Date(); return d.getFullYear() + '-' + pcPad(d.getMonth() + 1); }
+function pcMonthLabel(key) { const p = String(key).split('-'); return p[0] + '年' + Number(p[1]) + '月'; }
+function pcMonthRange(key) {
+    const p = String(key).split('-');
+    const y = Number(p[0]), m = Number(p[1]) - 1;
+    return { start: new Date(y, m, 1, 0, 0, 0, 0), end: new Date(y, m + 1, 1, 0, 0, 0, 0) };
+}
+function pcPrevMonthKey() {
+    const now = new Date();
+    return pcMonthKey(new Date(now.getFullYear(), now.getMonth() - 1, 15));
+}
+function pcDate(v) {
+    if (!v) return null;
+    const d = new Date(v);
+    return isNaN(d.getTime()) ? null : d;
+}
+function pcDayKey(v) {
+    const d = pcDate(v);
+    return d ? d.getFullYear() + '-' + pcPad(d.getMonth() + 1) + '-' + pcPad(d.getDate()) : '';
+}
+function pcTimeLabel(v) {
+    const d = pcDate(v);
+    if (!d) return '';
+    return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + pcPad(d.getHours()) + ':' + pcPad(d.getMinutes());
+}
+function pcEsc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+        return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+}
+
+function pcApiGet(path) {
+    return fetch('/api/v1' + path, {
+        credentials: 'include',
+        cache: 'no-store',
+        headers: { 'Accept': 'application/json' }
+    }).then(function (r) {
+        if (r.status === 401) { const e = new Error('请先登录 PICKCAT 账号'); e.status = 401; throw e; }
+        if (!r.ok) { const e = new Error('接口 ' + r.status); e.status = r.status; throw e; }
+        return r.json();
+    });
+}
+function pcItems(j) {
+    if (!j) return [];
+    if (Array.isArray(j)) return j;
+    if (Array.isArray(j.items)) return j.items;
+    if (Array.isArray(j.data)) return j.data;
+    return [];
+}
+
+function pcFetchTopics(userId, start) {
+    const out = [];
+    let cursor = null;
+    return (async function loop() {
+        for (let i = 0; i < 12; i++) {
+            let url = '/users/' + encodeURIComponent(userId) + '/topics?limit=20';
+            if (cursor) url += '&cursor=' + encodeURIComponent(cursor);
+            const j = await pcApiGet(url);
+            const list = pcItems(j);
+            let reachedOld = false;
+            list.forEach(function (t) {
+                const d = pcDate(t.createdAt);
+                if (d && d < start) { reachedOld = true; return; }
+                out.push(t);
+            });
+            const pi = j && j.pageInfo;
+            if (reachedOld || !pi || !pi.hasNextPage || !pi.nextCursor) break;
+            cursor = pi.nextCursor;
+        }
+        return out;
+    })();
+}
+
+function pcFetchActivities(userId, year, start) {
+    const out = [];
+    let cursor = null;
+    return (async function loop() {
+        for (let i = 0; i < 12; i++) {
+            let url = '/users/' + encodeURIComponent(userId) + '/profile-activities?year=' + year + '&limit=50';
+            if (cursor) url += '&cursor=' + encodeURIComponent(cursor);
+            const j = await pcApiGet(url);
+            const list = pcItems(j);
+            let reachedOld = false;
+            list.forEach(function (it) {
+                const d = pcDate(it.occurredAt);
+                if (d && d < start) { reachedOld = true; return; }
+                out.push(it);
+            });
+            const pi = j && j.pageInfo;
+            if (reachedOld || !pi || !pi.hasNextPage || !pi.nextCursor) break;
+            cursor = pi.nextCursor;
+        }
+        return out;
+    })();
+}
+
+function pcFetchBadges(userId) {
+    return pcApiGet('/users/' + encodeURIComponent(userId) + '/badges').then(function (j) {
+        return pcItems(j);
+    });
+}
+
+function pcFetchNotifications(start) {
+    const out = [];
+    let cursor = null;
+    return (async function loop() {
+        for (let i = 0; i < 40; i++) {
+            let url = '/notifications?limit=20';
+            if (cursor) url += '&cursor=' + encodeURIComponent(cursor);
+            const j = await pcApiGet(url);
+            const list = pcItems(j);
+            let reachedOld = false;
+            list.forEach(function (it) {
+                const d = pcDate(it.createdAt || it.occurredAt || (it.details && it.details.createdAt));
+                if (!d) return;
+                if (d < start) { reachedOld = true; return; }
+                out.push(it);
+            });
+            const pi = j && j.pageInfo;
+            if (reachedOld || !pi || !pi.hasNextPage || !pi.nextCursor) break;
+            cursor = pi.nextCursor;
+        }
+        return out;
+    })();
+}
+
+function pcNotifDetails(it) {
+    let d = it && (it.details || it.payload || it.data);
+    if (typeof d === 'string') { try { d = JSON.parse(d); } catch (e) { d = null; } }
+    return (d && typeof d === 'object') ? d : {};
+}
+function pcNotifType(it) {
+    return String((it && (it.type || it.kind)) || '').toUpperCase();
+}
+function pcLikeCount(it) {
+    const d = pcNotifDetails(it);
+    const n = Number((d && d.likeCount) || (it && it.likeCount) || 0);
+    return n > 1 ? n : 1;
+}
+
+function pcSumNotifications(items) {
+    let mentions = 0, replies = 0, likes = 0;
+    (items || []).forEach(function (it) {
+        const t = pcNotifType(it);
+        if (/MENTIONED/.test(t)) mentions += 1;
+        else if (/REPLY_CREATED|WORK_COMMENT_CREATED|REPLIED/.test(t)) replies += 1;
+        else if (/_LIKED$/.test(t) || /^LIKE/.test(t)) likes += pcLikeCount(it);
+    });
+    return { mentions: mentions, replies: replies, likes: likes };
+}
+
+function pcPostInfo(t, label) {
+    if (!t) return null;
+    return {
+        id: t.id,
+        title: t.title || '(无标题)',
+        createdAt: t.createdAt,
+        day: pcDayKey(t.createdAt),
+        viewCount: Number(t.viewCount) || 0,
+        likeCount: Number(t.likeCount) || 0,
+        replyCount: Number(t.replyCount) || 0,
+        url: 'https://pickcat.dao3.fun/forum/post/' + encodeURIComponent(t.id || '')
+    };
+}
+function pcPickTop(list, field) {
+    if (!list.length) return null;
+    return list.reduce(function (a, b) {
+        return (Number(b[field]) || 0) > (Number(a[field]) || 0) ? b : a;
+    });
+}
+
+async function pcBuildSummary(monthKey, opts) {
+    opts = opts || {};
+    const range = pcMonthRange(monthKey);
+    const year = Number(String(monthKey).split('-')[0]);
+    const warnings = [];
+
+    let session;
+    try { session = await pcApiGet('/session'); } catch (e) { throw new Error(e.status === 401 ? '未登录，无法生成总结' : ('读取账号失败：' + e.message)); }
+    const user = (session && (session.user || session)) || {};
+    const userId = user.id;
+    if (!userId) throw new Error('读取不到当前账号 ID');
+
+    const results = await Promise.all([
+        pcFetchTopics(userId, range.start).catch(function (e) { warnings.push('帖子列表读取失败'); return []; }),
+        pcFetchBadges(userId).catch(function (e) { warnings.push('勋章读取失败'); return []; }),
+        pcFetchActivities(userId, year, range.start).catch(function (e) { warnings.push('动态读取失败'); return []; }),
+        pcApiGet('/users/' + encodeURIComponent(userId) + '/level-contributions/' + year).catch(function (e) { warnings.push('等级贡献读取失败'); return null; }),
+        pcFetchNotifications(range.start).catch(function (e) { warnings.push('通知读取失败'); return []; })
+    ]);
+    const topics = results[0] || [];
+    const badgesAll = results[1] || [];
+    const acts = results[2] || [];
+    const levelData = results[3];
+    const notices = results[4] || [];
+
+    // 只留本月
+    const inMonth = function (v) { const d = pcDate(v); return !!d && d >= range.start && d < range.end; };
+    const topicsIn = topics.filter(function (t) { return inMonth(t.createdAt); });
+    const actsIn = acts.filter(function (a) { return inMonth(a.occurredAt); });
+    const badgesIn = badgesAll.filter(function (b) { return inMonth(b.grantedAt); });
+    const noticesIn = notices.filter(function (it) {
+        const d = pcDate(it.createdAt || it.occurredAt || (it.details && it.details.createdAt));
+        return !!d && d >= range.start && d < range.end;
+    });
+
+    const posts = topicsIn.map(function (t) { return pcPostInfo(t); });
+    posts.sort(function (a, b) { return new Date(a.createdAt) - new Date(b.createdAt); });
+    const firstPost = posts[0] || null;
+    const lastPost = posts[posts.length - 1] || null;
+    const topView = pcPickTop(posts, 'viewCount');
+    const topLike = pcPickTop(posts, 'likeCount');
+    const topComment = pcPickTop(posts, 'replyCount');
+
+    const badges = badgesIn.map(function (b) {
+        return { name: (b.badge && b.badge.name) || b.badgeId || '勋章', grantedAt: b.grantedAt };
+    }).sort(function (a, b) { return new Date(a.grantedAt) - new Date(b.grantedAt); });
+
+    const levels = actsIn.filter(function (a) { return String(a.kind).toUpperCase() === 'LEVEL_UP'; })
+        .map(function (a) { return { level: Number(a.level) || 0, occurredAt: a.occurredAt }; })
+        .sort(function (a, b) { return new Date(a.occurredAt) - new Date(b.occurredAt); });
+
+    const notif = pcSumNotifications(noticesIn);
+
+    // 日历：按本地日期归组
+    const dayMap = {};
+    const touch = function (day) {
+        if (!day) return null;
+        if (!dayMap[day]) dayMap[day] = { date: day, posts: [], replies: 0, levels: [], badges: [] };
+        return dayMap[day];
+    };
+    posts.forEach(function (p) {
+        const d = touch(p.day);
+        if (d) d.posts.push({ title: p.title, url: p.url });
+    });
+    actsIn.forEach(function (a) {
+        const kind = String(a.kind || '').toUpperCase();
+        const day = touch(pcDayKey(a.occurredAt));
+        if (!day) return;
+        if (kind === 'REPLIED') day.replies += 1;
+        else if (kind === 'LEVEL_UP') day.levels.push(Number(a.level) || 0);
+    });
+    badges.forEach(function (b) {
+        const day = touch(pcDayKey(b.grantedAt));
+        if (day) day.badges.push(b.name);
+    });
+    const calendar = Object.keys(dayMap).sort().map(function (k) { return dayMap[k]; });
+
+    let contrib = { ability: 0, responsibility: 0, care: 0 };
+    if (levelData && Array.isArray(levelData.days)) {
+        levelData.days.forEach(function (d) {
+            if (!d || String(d.date).slice(0, 7) !== monthKey) return;
+            contrib.ability += Number(d.ability) || 0;
+            contrib.responsibility += Number(d.responsibility) || 0;
+            contrib.care += Number(d.care) || 0;
+        });
+    }
+
+    return {
+        month: monthKey,
+        label: pcMonthLabel(monthKey),
+        generatedAt: new Date().toISOString(),
+        partial: !!opts.partial,
+        owner: { id: userId, username: user.username || '' },
+        stats: {
+            mentions: notif.mentions,
+            replies: notif.replies,
+            likes: notif.likes,
+            posts: posts.length,
+            repliesMade: actsIn.filter(function (a) { return String(a.kind).toUpperCase() === 'REPLIED'; }).length
+        },
+        posts: { first: firstPost, last: lastPost, topView: topView, topLike: topLike, topComment: topComment },
+        badges: badges,
+        levels: levels,
+        levelNow: (user.level && user.level.current) || null,
+        contributions: contrib,
+        calendar: calendar,
+        warnings: warnings
+    };
+}
+
+function pcStorageGet(keys) {
+    return new Promise(function (res) {
+        try { chrome.storage.local.get(keys, res); } catch (e) { res({}); }
+    });
+}
+function pcStorageSet(obj) {
+    return new Promise(function (res) {
+        try { chrome.storage.local.set(obj, res); } catch (e) { res(); }
+    });
+}
+
+async function pcSaveMonthly(sum) {
+    const store = await pcStorageGet([SUMMARY_KEY]);
+    const list = Array.isArray(store[SUMMARY_KEY]) ? store[SUMMARY_KEY] : [];
+    const idx = list.findIndex(function (s) { return s && s.month === sum.month; });
+    if (idx >= 0) list[idx] = sum; else list.push(sum);
+    list.sort(function (a, b) { return String(b.month).localeCompare(String(a.month)); });
+    await pcStorageSet({ [SUMMARY_KEY]: list.slice(0, SUMMARY_MAX) });
+    return list.slice(0, SUMMARY_MAX);
+}
+
+function pcNotifySummary(sum) {
+    const s = sum.stats || {};
+    const top = sum.posts && sum.posts.topView;
+    const body = sum.label + '：被 @' + (s.mentions || 0) + ' 次、被回复 ' + (s.replies || 0) + ' 次、被赞 ' + (s.likes || 0) + ' 次；发帖 ' + (s.posts || 0) + ' 篇'
+        + (top ? '，最热《' + top.title + '》' + (top.viewCount || 0) + ' 浏览' : '');
+    try {
+        chrome.runtime.sendMessage({
+            type: 'pickcat-push-items',
+            items: [{
+                id: 'summary-' + sum.month,
+                title: '📊 PICKCAT ' + sum.label + '总结已生成',
+                body: body.slice(0, 190),
+                url: 'https://pickcat.dao3.fun/#pickcat-summary-' + sum.month,
+                action: 'summary',
+                month: sum.month
+            }]
+        }, function () { });
+    } catch (e) { /* 通知失败不影响总结本身 */ }
+}
+
+let pcAutoRunning = false;
+async function pcAutoSummaryIfNeeded() {
+    if (pcAutoRunning) return;
+    pcAutoRunning = true;
+    try {
+        const now = new Date();
+        const cur = pcMonthKey(now);
+        const prev = pcPrevMonthKey();
+        const store = await pcStorageGet([SUMMARY_KEY, SUMMARY_AUTO_KEY]);
+        const hist = Array.isArray(store[SUMMARY_KEY]) ? store[SUMMARY_KEY] : [];
+        if (hist.some(function (s) { return s && s.month === prev; })) return;
+        if (store[SUMMARY_AUTO_KEY] === cur) return;
+        const sum = await pcBuildSummary(prev, {});
+        await pcSaveMonthly(sum);
+        await pcStorageSet({ [SUMMARY_AUTO_KEY]: cur });
+        pcNotifySummary(sum);
+    } catch (e) {
+        console.info('[pickcat-summary] 自动总结跳过：', e && e.message);
+    } finally {
+        pcAutoRunning = false;
+    }
+}
+
+// ---------- 总结界面渲染 ----------
+function pcPostLine(label, p) {
+    if (!p) return '<div class="row-desc">' + label + '：无</div>';
+    return '<div class="row-desc">' + label + '：<a class="sum-link" href="' + pcEsc(p.url) + '" target="_blank">'
+        + pcEsc(p.title) + '</a> <span style="opacity:.6">（' + pcEsc(pcTimeLabel(p.createdAt)) + '，'
+        + (p.viewCount || 0) + ' 浏览 / ' + (p.likeCount || 0) + ' 赞 / ' + (p.replyCount || 0) + ' 回复）</span></div>';
+}
+
+function pcRenderSummary(sum, box) {
+    if (!sum) { box.innerHTML = ''; return; }
+    const s = sum.stats || {};
+    const stats = [
+        ['被 @', s.mentions], ['被回复', s.replies], ['被点赞', s.likes], ['发帖', s.posts]
+    ].map(function (x) {
+        return '<div class="sum-stat"><div class="sum-num">' + (x[1] == null ? '—' : x[1]) + '</div><div class="sum-label">' + x[0] + '</div></div>';
+    }).join('');
+
+    const badgeHtml = (sum.badges && sum.badges.length)
+        ? sum.badges.map(function (b) { return '<span class="sum-chip badge">' + pcEsc(b.name) + ' · ' + pcEsc(pcDayKey(b.grantedAt)) + '</span>'; }).join('')
+        : '<span class="row-desc">本月没有获得新勋章</span>';
+
+    const levelHtml = (sum.levels && sum.levels.length)
+        ? sum.levels.map(function (l) { return '<span class="sum-chip level">Lv' + l.level + ' · ' + pcEsc(pcDayKey(l.occurredAt)) + '</span>'; }).join('')
+        : '<span class="row-desc">本月没有升级' + (sum.levelNow ? '（当前 Lv' + sum.levelNow + '）' : '') + '</span>';
+
+    const rows = (sum.calendar || []).map(function (d) {
+        const ev = [];
+        d.posts.forEach(function (p) { ev.push('发帖《<a class="sum-link" href="' + pcEsc(p.url) + '" target="_blank">' + pcEsc(p.title) + '</a>》'); });
+        if (d.replies) ev.push('回复 ' + d.replies + ' 条');
+        d.levels.forEach(function (l) { ev.push('<span class="sum-chip level">升级 Lv' + l + '</span>'); });
+        d.badges.forEach(function (b) { ev.push('<span class="sum-chip badge">获得「' + pcEsc(b) + '」</span>'); });
+        return '<tr><td style="white-space:nowrap;">' + pcEsc(d.date) + '</td><td>' + (ev.join(' · ') || '—') + '</td></tr>';
+    }).join('');
+
+    const contrib = sum.contributions || {};
+    box.innerHTML =
+        '<div class="row-card" style="flex-direction: column; align-items: stretch; gap: 8px;">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">' +
+                '<div style="font-weight:700;color:var(--text-main);">' + pcEsc(sum.label) + (sum.partial ? '（截至今天）' : '') + '</div>' +
+                '<div class="row-desc">生成于 ' + pcEsc(pcTimeLabel(sum.generatedAt)) + (sum.owner && sum.owner.username ? ' · @' + pcEsc(sum.owner.username) : '') + '</div>' +
+            '</div>' +
+            '<div class="sum-stats">' + stats + '</div>' +
+            (sum.warnings && sum.warnings.length ? '<div class="row-desc">⚠️ ' + pcEsc(sum.warnings.join('、')) + ' 部分数据可能不全</div>' : '') +
+            '<div class="sum-sec"><div class="sum-sec-title">本月发帖</div>' +
+                pcPostLine('第一篇', sum.posts && sum.posts.first) +
+                pcPostLine('最后一篇', sum.posts && sum.posts.last) +
+            '</div>' +
+            '<div class="sum-sec"><div class="sum-sec-title">本月最热</div>' +
+                pcPostLine('最多观看', sum.posts && sum.posts.topView) +
+                pcPostLine('最多点赞', sum.posts && sum.posts.topLike) +
+                pcPostLine('最多评论', sum.posts && sum.posts.topComment) +
+            '</div>' +
+            '<div class="sum-sec"><div class="sum-sec-title">勋章</div>' + badgeHtml + '</div>' +
+            '<div class="sum-sec"><div class="sum-sec-title">等级变化</div>' + levelHtml +
+                '<div class="row-desc" style="margin-top:4px;">本月贡献：能力 ' + (contrib.ability || 0) + ' · 责任 ' + (contrib.responsibility || 0) + ' · 关怀 ' + (contrib.care || 0) + '（本月回复 ' + (s.repliesMade || 0) + ' 条）</div>' +
+            '</div>' +
+        '</div>' +
+        '<div class="row-card" style="flex-direction: column; align-items: stretch;">' +
+            '<div class="row-title">本月日期表</div>' +
+            (rows ? '<table class="sum-table"><thead><tr><th>日期</th><th>发帖与大事件</th></tr></thead><tbody>' + rows + '</tbody></table>' : '<div class="row-desc">本月还没有记录</div>') +
+        '</div>';
+}
+
+function pcRenderHistory(list, box) {
+    if (!box) return;
+    box.innerHTML = '';
+    if (!list.length) {
+        box.innerHTML = '<div class="row-desc sum-hist-empty">还没有历史总结，点上面的按钮生成，或等下个月自动总结。</div>';
+        return;
+    }
+    const chevSvg = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+    list.forEach(function (sum) {
+        const card = document.createElement('div');
+        card.className = 'sum-hist-card';
+        const head = document.createElement('div');
+        head.className = 'sum-hist-head';
+        head.setAttribute('role', 'button');
+        head.setAttribute('tabindex', '0');
+        head.setAttribute('aria-expanded', 'false');
+        const title = document.createElement('div');
+        title.className = 'sum-hist-title';
+        title.textContent = sum.label || String(sum.month || '');
+        if (sum.partial) {
+            const tag = document.createElement('span');
+            tag.className = 'sum-hist-tag';
+            tag.textContent = '临时';
+            title.appendChild(tag);
+        }
+        const chev = document.createElement('span');
+        chev.className = 'sum-hist-chev';
+        chev.innerHTML = chevSvg;
+        head.appendChild(title);
+        head.appendChild(chev);
+
+        const body = document.createElement('div');
+        body.className = 'sum-hist-body';
+        const inner = document.createElement('div');
+        inner.className = 'sum-hist-inner';
+        body.appendChild(inner);
+
+        let rendered = false;
+        function toggle(force) {
+            const open = typeof force === 'boolean' ? force : !card.classList.contains('open');
+            if (open && !rendered) {
+                rendered = true;
+                pcRenderSummary(sum, inner);
+            }
+            card.classList.toggle('open', open);
+            head.setAttribute('aria-expanded', open ? 'true' : 'false');
+        }
+        head.addEventListener('click', function () { toggle(); });
+        head.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
+        });
+
+        card.appendChild(head);
+        card.appendChild(body);
+        box.appendChild(card);
+    });
 }
 
 // ==========================================
@@ -2680,6 +3316,9 @@ const CLAIM_KEY_TYPES = {
     pickcatBgBase64: 'text',
     pickcatLogo: 'text',
     pickcatLogoOn: 'bool',
+    pickcatLogoSplit: 'bool',
+    pickcatLogoLight: 'text',
+    pickcatLogoDark: 'text',
     pickcatMaskEnabled: 'bool',
     pickcatGlassSite: 'bool',
     pickcatPostPopup: 'bool',
@@ -2777,6 +3416,8 @@ function createSettingsPanel() {
                 --text-muted: #64748b;
                 --border: rgba(255,255,255,0.5);
                 --switch-bg: rgba(120,128,150,0.40);
+                --input-bg: rgba(255,255,255,0.66);
+                --input-border: rgba(30,41,59,0.20);
                 --panel-width: 520px;
                 --scroll-thumb: rgba(20,26,46,0.20);
                 --scroll-thumb-hover: rgba(20,26,46,0.36);
@@ -2796,6 +3437,8 @@ function createSettingsPanel() {
                 --text-muted: #bcc5d8;
                 --border: rgba(255,255,255,0.14);
                 --switch-bg: rgba(120,128,150,0.42);
+                --input-bg: rgba(16,20,32,0.72);
+                --input-border: rgba(255,255,255,0.26);
                 --scroll-thumb: rgba(255,255,255,0.16);
                 --scroll-thumb-hover: rgba(255,255,255,0.32);
             }
@@ -3023,13 +3666,19 @@ function createSettingsPanel() {
 
             .input-group { display: flex; gap: 8px; width: 100%; margin-top: 8px; }
             .input-group input {
-                flex: 1; padding: 10px 14px; border: 1px solid var(--glass-border); border-radius: 12px;
-                background: rgba(255,255,255,0.40); color: var(--text-main); font-size: 13px; outline: none;
+                flex: 1; padding: 10px 14px; border: 1px solid var(--input-border); border-radius: 12px;
+                background: var(--input-bg); color: var(--text-main); font-size: 13px; outline: none;
                 backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
                 box-shadow: inset 0 1px 2px rgba(15,20,40,0.05);
                 transition: border-color 0.25s var(--ease-apple), box-shadow 0.25s var(--ease-apple), background 0.25s;
             }
-            .input-group input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(79,70,229,0.18), inset 0 1px 2px rgba(15,20,40,0.05); background: rgba(255,255,255,0.55); }
+            .input-group input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(79,70,229,0.22), inset 0 1px 2px rgba(15,20,40,0.05); background: var(--input-bg); }
+            input[type="text"]:not(.input-group input), input[type="number"]:not(.input-group input), select, textarea {
+                background: var(--input-bg); color: var(--text-main); border: 1px solid var(--input-border);
+            }
+            input[type="text"]:focus, input[type="number"]:focus, select:focus, textarea:focus {
+                border-color: var(--primary); box-shadow: 0 0 0 3px rgba(79,70,229,0.22); outline: none;
+            }
             .input-group button {
                 padding: 10px 18px; background: linear-gradient(180deg, #6366f1, #4F46E5); color: white; border: none;
                 border-radius: 12px; cursor: pointer; font-weight: 600;
@@ -3142,6 +3791,57 @@ function createSettingsPanel() {
             .ws-consent-check input { margin: 2px 0 0; width: 15px; height: 15px; flex-shrink: 0; cursor: pointer; accent-color: var(--primary); }
             .ws-btn[disabled] { opacity: 0.45; cursor: not-allowed; }
             .ws-btn[disabled]:hover { background: var(--primary); transform: none; }
+
+            /* 月度总结 */
+            .sum-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+            .sum-stat { background: rgba(255,255,255,0.30); border: 1px solid var(--glass-border); border-radius: 12px; padding: 8px 10px; text-align: center; }
+            .sum-num { font-size: 20px; font-weight: 700; color: var(--text-main); line-height: 1.2; }
+            .sum-label { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+            .sum-table { width: 100%; border-collapse: collapse; font-size: 12px; color: var(--text-main); }
+            .sum-table th, .sum-table td { border-bottom: 1px solid var(--glass-border); padding: 6px 6px; text-align: left; vertical-align: top; }
+            .sum-table th { color: var(--text-muted); font-weight: 600; font-size: 11px; }
+            .sum-chip { display: inline-block; padding: 1px 8px; margin: 2px 4px 2px 0; border-radius: 999px; background: rgba(79,70,229,0.12); color: var(--text-main); font-size: 11.5px; line-height: 1.6; }
+            .sum-chip.badge { background: rgba(245,158,11,0.16); }
+            .sum-chip.level { background: rgba(16,185,129,0.14); }
+            .sum-link { color: var(--primary); text-decoration: none; }
+            .sum-link:hover { text-decoration: underline; }
+            .sum-hist-card {
+                display: block; padding: 0; border-radius: 14px; overflow: hidden;
+                background: linear-gradient(180deg, rgba(255,255,255,0.42), rgba(255,255,255,0.16));
+                border: 1px solid var(--glass-border);
+                box-shadow: inset 0 1px 0 var(--glass-sheen), 0 4px 14px rgba(15,20,40,0.05);
+                transition: border-color 0.22s, box-shadow 0.28s, transform 0.28s var(--ease-apple);
+            }
+            .sum-hist-card:hover { border-color: rgba(79,70,229,0.32); box-shadow: inset 0 1px 0 var(--glass-sheen), 0 8px 22px rgba(15,20,40,0.09); }
+            .sum-hist-card.open { border-color: rgba(79,70,229,0.42); box-shadow: inset 0 1px 0 var(--glass-sheen), 0 10px 26px rgba(79,70,229,0.13); }
+            .sum-hist-head {
+                display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 14px;
+                cursor: pointer; user-select: none; -webkit-user-select: none; outline: none;
+            }
+            .sum-hist-head:hover .sum-hist-title { color: var(--primary); }
+            .sum-hist-head:focus-visible { box-shadow: inset 0 0 0 2px rgba(79,70,229,0.35); border-radius: 14px; }
+            .sum-hist-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; font-size: 13.5px; font-weight: 700; color: var(--text-main); transition: color 0.2s; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            .sum-hist-tag { font-size: 10.5px; font-weight: 600; color: #b45309; background: rgba(245,158,11,0.16); border-radius: 999px; padding: 1px 7px; }
+            .sum-hist-chev {
+                width: 23px; height: 23px; flex: 0 0 23px; border-radius: 8px; display: flex; align-items: center; justify-content: center;
+                color: var(--text-muted); background: rgba(79,70,229,0.08);
+                transition: transform 0.3s var(--ease-apple), background 0.22s, color 0.22s;
+            }
+            .sum-hist-card.open .sum-hist-chev { transform: rotate(180deg); background: rgba(79,70,229,0.18); color: var(--primary); }
+            .sum-hist-body { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 0.34s var(--ease-apple), opacity 0.24s ease; }
+            .sum-hist-body > div { overflow: hidden; }
+            .sum-hist-card.open .sum-hist-body { grid-template-rows: 1fr; opacity: 1; }
+            .sum-hist-inner {
+                display: flex; flex-direction: column; gap: 8px;
+                padding: 10px 10px 12px; border-top: 1px dashed var(--glass-border); margin-top: 1px;
+            }
+            .sum-hist-inner .row-card { padding: 13px; border-radius: 14px; }
+            .sum-hist-inner .row-card:hover { transform: none; }
+            .sum-hist-empty { padding: 14px 4px; text-align: center; font-size: 12px; line-height: 1.8; }
+            :host(.pickcat-dark) .sum-hist-card { background: linear-gradient(180deg, rgba(255,255,255,0.10), rgba(255,255,255,0.04)); }
+            :host(.pickcat-dark) .sum-hist-tag { background: rgba(245,158,11,0.18); color: #fbbf24; }
+            .sum-sec { margin-top: 10px; }
+            .sum-sec-title { font-size: 12px; font-weight: 700; color: var(--text-muted); margin-bottom: 5px; }
         </style>
 
         <div id="hover-zone">
@@ -3152,7 +3852,7 @@ function createSettingsPanel() {
 
         <div id="settings-panel">
             <div class="panel-header">
-                <h2>Pickcat Plus PRO设置</h2>
+                <h2>pickcat plus PRO 设置</h2>
                 <button class="close-btn" id="close-panel">
                     <svg viewBox="0 0 24 24"><path d="M6.225 4.811a1 1 0 0 0-1.414 1.414L10.586 12l-5.775 5.775a1 1 0 1 0 1.414 1.414L12 13.414l5.775 5.775a1 1 0 0 0 1.414-1.414L13.414 12l5.775-5.775a1 1 0 0 0-1.414-1.414L12 10.586 6.225 4.811z"/></svg>
                 </button>
@@ -3176,6 +3876,10 @@ function createSettingsPanel() {
                         <svg viewBox="0 0 24 24"><path d="M20.5 11H19V7c0-1.1-.9-2-2-2h-4V3.5C13 2.12 11.88 1 10.5 1S8 2.12 8 3.5V5H4c-1.1 0-2 .9-2 2v3.8h1.5c1.49 0 2.7 1.21 2.7 2.7s-1.21 2.7-2.7 2.7H2V20c0 1.1.9 2 2 2h3.8v-1.5c0-1.49 1.21-2.7 2.7-2.7s2.7 1.21 2.7 2.7V22H17c1.1 0 2-.9 2-2v-4h1.5c1.38 0 2.5-1.12 2.5-2.5S21.88 11 20.5 11z"/></svg>
                         <span class="nav-text">创意工坊</span>
                     </div>
+                    <div class="nav-item" data-tab="tab-summary">
+                        <svg viewBox="0 0 24 24"><path d="M4 20h16v2H4zM6 18V9h3v9H6zm4.5 0V5h3v13h-3zm4.5 0v-6h3v6h-3z"/></svg>
+                        <span class="nav-text">月度总结</span>
+                    </div>
                     <div class="nav-item" data-tab="tab-about">
                         <svg viewBox="0 0 24 24"><path d="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"/></svg>
                         <span class="nav-text">关于</span>
@@ -3187,7 +3891,7 @@ function createSettingsPanel() {
                         <div class="section-title">🖼️ 自定义背景图</div>
                         <div class="row-card" style="flex-direction: column; align-items: stretch;">
                             <div class="input-group">
-                                <input type="text" id="bgInput" placeholder="粘贴图床直链...">
+                                <input type="text" id="bgInput" placeholder="图片 ID / ![图片ID] / 直链 / CSS 渐变...">
                                 <button id="saveBgBtn">保存</button>
                             </div>
                             <div style="display:flex; gap:8px; margin-top:8px;">
@@ -3292,13 +3996,54 @@ function createSettingsPanel() {
                         </div>
                         <div class="row-card" id="logoConfigCard" style="flex-direction: column; align-items: stretch;">
                             <div class="input-group">
-                                <input type="text" id="logoInput" placeholder="粘贴图床直链...">
+                                <input type="text" id="logoInput" placeholder="图片 ID / ![图片ID] / 直链...">
                                 <button id="saveLogoBtn">保存</button>
                             </div>
                             <div style="display:flex; gap:8px; margin-top:8px;">
                                 <input type="file" id="logoFileUpload" accept="image/*">
                                 <button id="uploadLogoBtn" class="btn-secondary">📁 上传本地图片</button>
                                 <button id="clearLogoBtn" class="btn-danger">🗑️ 恢复默认</button>
+                            </div>
+                            <div class="row-desc" id="logoState" style="margin-top: 6px;">未设置</div>
+                        </div>
+
+                        <div class="row-card">
+                            <div class="row-info">
+                                <div class="row-title">明暗分别设置</div>
+                                <div class="row-desc">站点亮/暗是两张 logo。打开后可以各传一张；只传一张时两边都用它</div>
+                            </div>
+                            <label class="toggle-switch">
+                                <input type="checkbox" id="logoSplitToggle">
+                                <span class="toggle-slider"></span>
+                            </label>
+                        </div>
+
+                        <div id="logoSplitArea" style="display: none; flex-direction: column; gap: 10px;">
+                            <div class="row-card" style="flex-direction: column; align-items: stretch;">
+                                <div class="row-title" style="margin-bottom: 8px;">☀️ 亮色模式</div>
+                                <div class="input-group" style="margin-bottom: 8px;">
+                                    <input type="text" id="logoLightInput" placeholder="图片 ID / ![图片ID] / 直链...">
+                                    <button id="saveLogoLightBtn">保存</button>
+                                </div>
+                                <div style="display:flex; gap:8px; align-items:center;">
+                                    <input type="file" id="logoLightFile" accept="image/*">
+                                    <button id="uploadLogoLightBtn" class="btn-secondary">📁 上传</button>
+                                    <button id="clearLogoLightBtn" class="btn-danger">🗑️ 清除</button>
+                                </div>
+                                <div class="row-desc" id="logoLightState" style="margin-top: 6px;">未设置</div>
+                            </div>
+                            <div class="row-card" style="flex-direction: column; align-items: stretch;">
+                                <div class="row-title" style="margin-bottom: 8px;">🌙 暗色模式</div>
+                                <div class="input-group" style="margin-bottom: 8px;">
+                                    <input type="text" id="logoDarkInput" placeholder="图片 ID / ![图片ID] / 直链...">
+                                    <button id="saveLogoDarkBtn">保存</button>
+                                </div>
+                                <div style="display:flex; gap:8px; align-items:center;">
+                                    <input type="file" id="logoDarkFile" accept="image/*">
+                                    <button id="uploadLogoDarkBtn" class="btn-secondary">📁 上传</button>
+                                    <button id="clearLogoDarkBtn" class="btn-danger">🗑️ 清除</button>
+                                </div>
+                                <div class="row-desc" id="logoDarkState" style="margin-top: 6px;">未设置</div>
                             </div>
                         </div>
 
@@ -3373,6 +4118,43 @@ function createSettingsPanel() {
                                 </label>
                             </div>
                         </div>
+
+                        <div class="row-card" style="margin-top: 12px;">
+                            <div class="row-info">
+                                <div class="row-title">启用文字替换</div>
+                                <div class="row-desc">把输入里的指定文字换成你设定的文字，支持随机替换</div>
+                            </div>
+                            <label class="toggle-switch">
+                                <input type="checkbox" id="replaceEnableToggle">
+                                <span class="toggle-slider"></span>
+                            </label>
+                        </div>
+
+                        <div id="replace-settings-area" style="display: flex; flex-direction: column; gap: 12px;">
+                            <div class="row-card" style="flex-direction: column; align-items: stretch;">
+                                <div class="row-title">替换规则</div>
+                                <div class="suffix-list" id="replaceList"></div>
+                                <div class="input-group">
+                                    <input type="text" id="replaceFromInput" placeholder="要替换的文字 (如: 哈哈)">
+                                </div>
+                                <div class="input-group">
+                                    <input type="text" id="replaceToInput" placeholder="替换成 (如: 嘿嘿)">
+                                    <button id="addReplaceBtn">添加</button>
+                                </div>
+                                <div class="row-desc" style="margin-top: 6px;">同一段文字可以加多条规则；开启下面的「随机替换」后，每处命中会从中随机取一条结果。</div>
+                            </div>
+
+                            <div class="row-card">
+                                <div class="row-info">
+                                    <div class="row-title">随机替换</div>
+                                    <div class="row-desc">同一段文字有多条结果时，每次随机选一条</div>
+                                </div>
+                                <label class="toggle-switch">
+                                    <input type="checkbox" id="replaceRandomToggle">
+                                    <span class="toggle-slider"></span>
+                                </label>
+                            </div>
+                        </div>
                     </div>
 
                     <div class="tab-content" id="tab-workshop">
@@ -3399,10 +4181,26 @@ function createSettingsPanel() {
                         </div>
                     </div>
 
+                    <div class="tab-content" id="tab-summary">
+                        <div class="section-title">📊 账号月度总结</div>
+                        <div class="row-card" style="flex-direction: column; align-items: stretch; gap: 10px;">
+                            <div id="sumTop" class="row-desc">正在读取账号信息…</div>
+                            <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+                                <button id="sumNowBtn" class="btn-secondary">总结本月（截至今天）</button>
+                                <button id="sumLastBtn" class="btn-secondary">总结上个月</button>
+                                <button id="sumRefreshBtn" class="btn-secondary">刷新</button>
+                            </div>
+                            <div id="sumStatus" class="row-desc"></div>
+                        </div>
+                        <div id="sumDetail"></div>
+                        <div class="section-title" style="margin-top: 6px;">历史记录</div>
+                        <div id="sumHistory" class="suffix-list"></div>
+                    </div>
+
                     <div class="tab-content" id="tab-about">
                         <div class="section-title">官方版本</div>
                         <div class="row-card" style="flex-direction: column; align-items: flex-start; gap: 12px;">
-                            <h3 style="margin:0; color:var(--text-main);">PICKCAT Plus v2.6.0</h3>
+                            <h3 style="margin:0; color:var(--text-main);">PICKCAT Plus V.2.99.0 beta1</h3>
                             <p style="margin:0; font-size:13px; color:var(--text-muted); line-height:1.6;">
                                 一个由社区开发者手搓的非官方 PICKCAT 增强插件。<br>
                                 旨在提供更顺手、更沉浸的社区体验。
@@ -3414,7 +4212,7 @@ function createSettingsPanel() {
                         </div>
                         <div class="section-title" style="margin-top:14px;">现有版本</div>
                         <div class="row-card" style="flex-direction: column; align-items: flex-start; gap: 12px;">
-                            <h3 style="margin:0; color:var(--text-main);">Pickcat Plus PRO v1.2.0</h3>
+                            <h3 style="margin:0; color:var(--text-main);">pickcat plus PRO V1.3.0</h3>
                             <p style="margin:0; font-size:13px; color:var(--text-muted); line-height:1.6;">
                                 基于社区版定制的个人增强版：液态玻璃主题、苹果式动效，<br>
                                 支持站点 Logo 替换与自定义背景。由 Helencpu 独立维护。
@@ -3427,6 +4225,19 @@ function createSettingsPanel() {
                         <div style="margin-top:16px; width:100%; display:flex; gap:8px;">
                             <button id="resetAllBtn" style="flex:1; padding:10px; background:#ef4444; color:white; border:none; border-radius:8px; cursor:pointer; font:inherit;">🔄 重置所有设置</button>
                             <button id="resetCancelBtn" style="display:none; padding:10px 14px; background:transparent; color:var(--text-muted); border:1px solid var(--border); border-radius:8px; cursor:pointer; font:inherit;">取消</button>
+                        </div>
+                        <div id="replayOnboardCard" role="button" tabindex="0" style="margin-top:14px; width:100%; box-sizing:border-box; display:flex; align-items:center; gap:14px; padding:14px 16px; border-radius:14px; cursor:pointer; user-select:none;
+                             background:linear-gradient(135deg, rgba(99,102,241,0.14), rgba(79,70,229,0.06)); border:1px solid rgba(99,102,241,0.28);
+                             box-shadow:0 6px 20px rgba(79,70,229,0.10), inset 0 1px 0 rgba(255,255,255,0.45);
+                             transition:transform .22s cubic-bezier(.32,.72,0,1), box-shadow .22s ease, border-color .22s ease;">
+                            <div style="width:38px; height:38px; border-radius:12px; display:flex; align-items:center; justify-content:center; font-size:19px; flex:none;
+                                 background:linear-gradient(180deg,#6366f1,#4F46E5); box-shadow:0 6px 16px rgba(79,70,229,0.35);">🎓</div>
+                            <div style="flex:1; min-width:0; text-align:left;">
+                                <div style="font-size:14px; font-weight:700; color:var(--text-main); line-height:1.4;">再看一遍新手引导</div>
+                                <div style="font-size:12px; color:var(--text-muted); line-height:1.5; margin-top:2px;">再走一遍功能介绍，结尾有粒子合成动画</div>
+                            </div>
+                            <div style="flex:none; width:26px; height:26px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:15px; font-weight:700; color:#fff;
+                                 background:linear-gradient(180deg,#6366f1,#4F46E5); box-shadow:0 4px 12px rgba(79,70,229,0.32);">›</div>
                         </div>
                     </div>
                 </div>
@@ -3569,6 +4380,7 @@ function createSettingsPanel() {
             if (item.dataset.tab === 'tab-workshop') {
                 try { Workshop.onTabOpen(); } catch (e) { /* 工坊尚未挂载时忽略 */ }
             }
+            if (item.dataset.tab === 'tab-summary') sumOnTabOpen();
         });
     });
 
@@ -3589,6 +4401,21 @@ function createSettingsPanel() {
     const clearLogoBtn = shadow.getElementById('clearLogoBtn');
     const logoReplaceToggle = shadow.getElementById('logoReplaceToggle');
     const logoConfigCard = shadow.getElementById('logoConfigCard');
+    const logoState = shadow.getElementById('logoState');
+    const logoSplitToggle = shadow.getElementById('logoSplitToggle');
+    const logoSplitArea = shadow.getElementById('logoSplitArea');
+    const logoLightInput = shadow.getElementById('logoLightInput');
+    const saveLogoLightBtn = shadow.getElementById('saveLogoLightBtn');
+    const logoLightFile = shadow.getElementById('logoLightFile');
+    const uploadLogoLightBtn = shadow.getElementById('uploadLogoLightBtn');
+    const clearLogoLightBtn = shadow.getElementById('clearLogoLightBtn');
+    const logoLightState = shadow.getElementById('logoLightState');
+    const logoDarkInput = shadow.getElementById('logoDarkInput');
+    const saveLogoDarkBtn = shadow.getElementById('saveLogoDarkBtn');
+    const logoDarkFile = shadow.getElementById('logoDarkFile');
+    const uploadLogoDarkBtn = shadow.getElementById('uploadLogoDarkBtn');
+    const clearLogoDarkBtn = shadow.getElementById('clearLogoDarkBtn');
+    const logoDarkState = shadow.getElementById('logoDarkState');
     
     const hideCatToggle = shadow.getElementById('hideCatToggle');
     const kitten4Toggle = shadow.getElementById('kitten4Toggle');
@@ -3607,6 +4434,20 @@ function createSettingsPanel() {
     const addSuffixBtn = shadow.getElementById('addSuffixBtn');
     const suffixMode = shadow.getElementById('suffixMode');
     const randomToggle = shadow.getElementById('randomToggle');
+    const replaceEnableToggle = shadow.getElementById('replaceEnableToggle');
+    const replaceSettingsArea = shadow.getElementById('replace-settings-area');
+    const replaceListEl = shadow.getElementById('replaceList');
+    const replaceFromInput = shadow.getElementById('replaceFromInput');
+    const replaceToInput = shadow.getElementById('replaceToInput');
+    const addReplaceBtn = shadow.getElementById('addReplaceBtn');
+    const replaceRandomToggle = shadow.getElementById('replaceRandomToggle');
+    const sumTopEl = shadow.getElementById('sumTop');
+    const sumStatusEl = shadow.getElementById('sumStatus');
+    const sumDetailEl = shadow.getElementById('sumDetail');
+    const sumHistoryEl = shadow.getElementById('sumHistory');
+    const sumNowBtn = shadow.getElementById('sumNowBtn');
+    const sumLastBtn = shadow.getElementById('sumLastBtn');
+    const sumRefreshBtn = shadow.getElementById('sumRefreshBtn');
     const resetAllBtn = shadow.getElementById('resetAllBtn');
 
     // ★ 插件接管设置：置灰 + 「🔒 由 X 接管」标签，点标签当场释放
@@ -3686,19 +4527,24 @@ function createSettingsPanel() {
                 bgInput.value = '';
                 bgInput.disabled = false;
             }
-            if (res.pickcatLogo) {
-                const isData = String(res.pickcatLogo).startsWith('data:');
-                logoInput.value = isData ? '已加载本地图片' : res.pickcatLogo;
-                logoInput.disabled = isData;
-            } else {
-                logoInput.value = '';
-                logoInput.disabled = false;
-            }
+            const fillLogo = (input, stateEl, val) => {
+                if (!input) return;
+                const isData = String(val || '').startsWith('data:');
+                input.value = isData ? '已加载本地图片' : (val || '');
+                input.disabled = isData;
+                if (stateEl) stateEl.textContent = logoValueText(val);
+            };
+            fillLogo(logoInput, logoState, res.pickcatLogo);
+            fillLogo(logoLightInput, logoLightState, res.pickcatLogoLight);
+            fillLogo(logoDarkInput, logoDarkState, res.pickcatLogoDark);
+            logoSplitToggle.checked = res.pickcatLogoSplit === true;
+            if (logoSplitArea) logoSplitArea.style.display = res.pickcatLogoSplit === true ? 'flex' : 'none';
             logoReplaceToggle.checked = res.pickcatLogoOn !== false;
             if (logoConfigCard) {
                 const off = res.pickcatLogoOn === false;
                 logoConfigCard.classList.toggle('disabled-area', off);
                 logoConfigCard.querySelectorAll('input, button').forEach((el) => { el.disabled = off; });
+                if (logoSplitArea) logoSplitArea.classList.toggle('disabled-area', off);
             }
             maskToggle.checked = res.pickcatMaskEnabled === true;
             postPopupToggle.checked = res.pickcatPostPopup !== false;
@@ -3780,10 +4626,171 @@ function createSettingsPanel() {
                 suffixListEl.appendChild(div);
             });
 
+            const rules = res[REPLACE_KEY] || [];
+            const isReplaceOn = res[REPLACE_ENABLED_KEY] === true;
+            replaceEnableToggle.checked = isReplaceOn;
+            replaceSettingsArea.classList.toggle('disabled-area', !isReplaceOn);
+            replaceRandomToggle.checked = res[REPLACE_RANDOM_KEY] === true;
+            replaceListEl.innerHTML = '';
+            if (rules.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'row-desc';
+                empty.textContent = '还没有替换规则，添加一条试试';
+                replaceListEl.appendChild(empty);
+            }
+            rules.forEach((item, index) => {
+                const div = document.createElement('div');
+                div.className = 'suffix-item';
+
+                const label = document.createElement('label');
+                const cb = document.createElement('input');
+                cb.type = 'checkbox';
+                cb.checked = item.enabled !== false;
+                cb.addEventListener('change', (e) => {
+                    rules[index].enabled = e.target.checked;
+                    chrome.storage.local.set({ [REPLACE_KEY]: rules });
+                });
+
+                const span = document.createElement('span');
+                span.textContent = (item.from || '') + ' → ' + (item.to || '（删空）');
+                span.style.cssText = 'margin-left:6px; word-break:break-all;';
+                label.appendChild(cb);
+                label.appendChild(span);
+
+                const delBtn = document.createElement('button');
+                delBtn.textContent = '×';
+                delBtn.style.cssText = 'background:none; border:none; color:#ef4444; font-size:16px; cursor:pointer;';
+                delBtn.onclick = () => {
+                    rules.splice(index, 1);
+                    chrome.storage.local.set({ [REPLACE_KEY]: rules });
+                    refreshPanelUI();
+                };
+
+                div.appendChild(label);
+                div.appendChild(delBtn);
+                replaceListEl.appendChild(div);
+            });
+
             applyClaimLocks(res[CLAIMS_KEY] || {});
         });
     }
     panelRefreshHook = refreshPanelUI;
+
+    // ---------- 月度总结面板逻辑 ----------
+    let sumHistory = [];
+    let sumLoading = false;
+
+    function sumStatus(text, isErr) {
+        if (!sumStatusEl) return;
+        sumStatusEl.textContent = text || '';
+        sumStatusEl.style.color = isErr ? '#dc2626' : '';
+    }
+    function sumSetBusy(busy) {
+        [sumNowBtn, sumLastBtn, sumRefreshBtn].forEach(function (b) {
+            if (!b) return;
+            b.disabled = busy;
+            b.style.opacity = busy ? '0.55' : '';
+        });
+    }
+
+    async function sumLoadTop() {
+        if (!sumTopEl) return;
+        try {
+            const sess = await pcApiGet('/session');
+            const u = (sess && (sess.user || sess)) || {};
+            sumTopEl.textContent = '当前账号 @' + (u.username || '（未知）') + ' · 当前 Lv' + ((u.level && u.level.current) || '?') + ' · 数据来自站点接口，生成本月/上月总结不会发帖';
+        } catch (e) {
+            sumTopEl.textContent = e && e.status === 401
+                ? '未登录：请先在站点登录，再回来生成总结'
+                : '读取账号失败：' + (e && e.message || e);
+        }
+    }
+
+    async function sumLoadHistory() {
+        const store = await pcStorageGet([SUMMARY_KEY]);
+        sumHistory = Array.isArray(store[SUMMARY_KEY]) ? store[SUMMARY_KEY] : [];
+        pcRenderHistory(sumHistory, sumHistoryEl);
+        return sumHistory;
+    }
+
+    async function sumGenerate(monthKey, partial, save) {
+        if (sumLoading) return;
+        sumLoading = true;
+        sumSetBusy(true);
+        sumStatus((partial ? '正在汇总本月截至今天的数据…' : '正在汇总 ' + pcMonthLabel(monthKey) + ' 的数据…'));
+        try {
+            const s = await pcBuildSummary(monthKey, { partial: partial });
+            pcRenderSummary(s, sumDetailEl);
+            if (save) {
+                await pcSaveMonthly(s);
+                await sumLoadHistory();
+                pcNotifySummary(s);
+            }
+            const st = s.stats || {};
+            sumStatus('已生成 ' + s.label + (partial ? '（截至今天）' : '') + '：被@' + (st.mentions || 0)
+                + '、被回复' + (st.replies || 0) + '、被赞' + (st.likes || 0) + '、发帖' + (st.posts || 0)
+                + (save ? '，已写入历史记录' : ''));
+            if (s.warnings && s.warnings.length) sumStatus('部分数据读取失败：' + s.warnings.join('、'), true);
+        } catch (e) {
+            sumStatus((e && e.message) || '生成失败，请稍后再试', true);
+        } finally {
+            sumLoading = false;
+            sumSetBusy(false);
+        }
+    }
+
+    if (sumNowBtn) sumNowBtn.addEventListener('click', function () { sumGenerate(pcMonthKey(new Date()), true, false); });
+    if (sumLastBtn) sumLastBtn.addEventListener('click', function () { sumGenerate(pcPrevMonthKey(), false, true); });
+    if (sumRefreshBtn) sumRefreshBtn.addEventListener('click', function () {
+        sumLoadTop();
+        sumLoadHistory();
+        sumStatus('已刷新');
+    });
+
+    let sumTabLoaded = false;
+    function sumOnTabOpen() {
+        if (!sumTabLoaded) { sumTabLoaded = true; sumLoadTop(); sumLoadHistory(); }
+        else sumLoadHistory();
+    }
+
+    function sumShowTab() {
+        navItems.forEach(function (i) { i.classList.remove('active'); });
+        tabContents.forEach(function (c) { c.classList.remove('active'); });
+        const nav = shadow.querySelector('.nav-item[data-tab="tab-summary"]');
+        const tab = shadow.getElementById('tab-summary');
+        if (nav) nav.classList.add('active');
+        if (tab) tab.classList.add('active');
+    }
+
+    function sumOpenMonth(monthKey, note) {
+        panel.classList.add('open');
+        sumShowTab();
+        sumLoadTop();
+        sumLoadHistory().then(function (list) {
+            const s = list.find(function (x) { return x && x.month === monthKey; });
+            if (s) {
+                pcRenderSummary(s, sumDetailEl);
+                sumStatus(note || ('正在查看 ' + s.label + ' 的总结'));
+            } else {
+                sumStatus('历史里没有 ' + pcMonthLabel(monthKey) + ' 的总结，可点「总结上个月」重新生成');
+            }
+        });
+    }
+
+    function sumHandleHash() {
+        const m = String(location.hash || '').match(/^#pickcat-summary-(\d{4}-\d{2})/);
+        if (!m) return false;
+        sumOpenMonth(m[1]);
+        return true;
+    }
+    window.addEventListener('hashchange', function () { sumHandleHash(); });
+    try {
+        chrome.runtime.onMessage.addListener(function (msg) {
+            if (msg && msg.type === 'pickcat-open-summary' && msg.month) {
+                sumOpenMonth(String(msg.month), '从消息通知打开 ' + pcMonthLabel(String(msg.month)) + ' 总结');
+            }
+        });
+    } catch (e) { /* 扩展重载期间上下文失效，忽略 */ }
 
     function saveState(key, val, needsReload = false) {
         chrome.storage.local.set({ [key]: val }, () => {
@@ -3797,6 +4804,7 @@ function createSettingsPanel() {
             const off = !e.target.checked;
             logoConfigCard.classList.toggle('disabled-area', off);
             logoConfigCard.querySelectorAll('input, button').forEach((el) => { el.disabled = off; });
+            if (logoSplitArea) logoSplitArea.classList.toggle('disabled-area', off);
         }
         saveState('pickcatLogoOn', e.target.checked, true);
     });
@@ -3820,6 +4828,7 @@ function createSettingsPanel() {
     categoryListToggle.addEventListener('change', (e) => saveState('pickcatCategoryList', e.target.checked, true));
     creationGridToggle.addEventListener('change', (e) => saveState('pickcatCreationGrid', e.target.checked, true));
     if (widgetSettingsBtn) widgetSettingsBtn.addEventListener('click', () => openWidgetSettings());
+
     
     suffixEnableToggle.addEventListener('change', (e) => {
         const isChecked = e.target.checked;
@@ -3834,9 +4843,35 @@ function createSettingsPanel() {
     randomToggle.addEventListener('change', (e) => saveState('pickcat_random', e.target.checked));
     suffixMode.addEventListener('change', (e) => saveState('pickcat_suffix_mode', e.target.value));
 
+    replaceEnableToggle.addEventListener('change', (e) => {
+        replaceSettingsArea.classList.toggle('disabled-area', !e.target.checked);
+        saveState(REPLACE_ENABLED_KEY, e.target.checked);
+    });
+    replaceRandomToggle.addEventListener('change', (e) => saveState(REPLACE_RANDOM_KEY, e.target.checked));
+
+    const addReplace = () => {
+        const from = replaceFromInput.value.trim();
+        const to = replaceToInput.value;
+        if (!from) { replaceFromInput.focus(); return alert('先填写要替换的文字'); }
+        chrome.storage.local.get([REPLACE_KEY], (res) => {
+            const rules = res[REPLACE_KEY] || [];
+            if (rules.some((r) => r.from === from && (r.to || '') === to)) return alert('已存在相同的替换规则');
+            rules.push({ from: from, to: to, enabled: true });
+            chrome.storage.local.set({ [REPLACE_KEY]: rules }, () => {
+                replaceFromInput.value = '';
+                replaceToInput.value = '';
+                refreshPanelUI();
+            });
+        });
+    };
+    addReplaceBtn.addEventListener('click', addReplace);
+    [replaceFromInput, replaceToInput].forEach((input) => {
+        input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addReplace(); } });
+    });
+
     saveBgBtn.addEventListener('click', () => {
         if (bgInput.disabled) return alert('当前为本地图片，如需更换请先恢复默认');
-        chrome.storage.local.set({ pickcatBgUrl: bgInput.value.trim(), pickcatBgBase64: '' }, () => loadAllConfigs());
+        chrome.storage.local.set({ pickcatBgUrl: normalizeImgInput(bgInput.value), pickcatBgBase64: '' }, () => loadAllConfigs());
     });
     uploadBgBtn.addEventListener('click', () => bgFileUpload.click());
     bgFileUpload.addEventListener('change', (e) => {
@@ -3861,32 +4896,33 @@ function createSettingsPanel() {
         chrome.storage.local.set({ pickcatBgUrl: '', pickcatBgBase64: '' }, () => loadAllConfigs());
     });
 
-    saveLogoBtn.addEventListener('click', () => {
-        if (logoInput.disabled) return alert('当前为本地图片，如需更换请先恢复默认');
-        chrome.storage.local.set({ pickcatLogo: logoInput.value.trim() }, () => loadAllConfigs());
+    logoSplitToggle.addEventListener('change', (e) => {
+        const on = e.target.checked;
+        if (logoSplitArea) logoSplitArea.style.display = on ? 'flex' : 'none';
+        saveState('pickcatLogoSplit', on, true);
     });
-    uploadLogoBtn.addEventListener('click', () => logoFileUpload.click());
-    logoFileUpload.addEventListener('change', (e) => {
-        const file = e.target.files[0]; if (!file) return;
-        const reader = new FileReader();
-        reader.onload = (ev) => {
-            const img = new Image();
-            img.onload = () => {
-                const canvas = document.createElement('canvas');
-                const MAX_WIDTH = 512;
-                let width = img.width, height = img.height;
-                if (width > MAX_WIDTH) { height = Math.round((height * MAX_WIDTH) / width); width = MAX_WIDTH; }
-                canvas.width = width; canvas.height = height;
-                canvas.getContext('2d').drawImage(img, 0, 0, width, height);
-                chrome.storage.local.set({ pickcatLogo: canvas.toDataURL('image/png') }, () => loadAllConfigs());
-            };
-            img.src = ev.target.result;
-        };
-        reader.readAsDataURL(file);
-    });
-    clearLogoBtn.addEventListener('click', () => {
-        chrome.storage.local.set({ pickcatLogo: '' }, () => loadAllConfigs());
-    });
+
+    const wireLogoSlot = (input, saveBtn, fileEl, uploadBtn, clearBtn, key, stateEl) => {
+        saveBtn.addEventListener('click', () => {
+            if (input.disabled) return alert('当前为本地图片，如需更换请先清除');
+            chrome.storage.local.set({ [key]: normalizeImgInput(input.value) }, () => loadAllConfigs());
+        });
+        uploadBtn.addEventListener('click', () => fileEl.click());
+        fileEl.addEventListener('change', (e) => {
+            const file = e.target.files[0]; if (!file) return;
+            compressImageFile(file, 512, (data) => {
+                if (!data) return alert('这张图片读不出来，换一张试试');
+                chrome.storage.local.set({ [key]: data }, () => loadAllConfigs());
+            });
+        });
+        clearBtn.addEventListener('click', () => {
+            chrome.storage.local.set({ [key]: '' }, () => loadAllConfigs());
+            if (stateEl) stateEl.textContent = '未设置';
+        });
+    };
+    wireLogoSlot(logoInput, saveLogoBtn, logoFileUpload, uploadLogoBtn, clearLogoBtn, 'pickcatLogo', logoState);
+    wireLogoSlot(logoLightInput, saveLogoLightBtn, logoLightFile, uploadLogoLightBtn, clearLogoLightBtn, 'pickcatLogoLight', logoLightState);
+    wireLogoSlot(logoDarkInput, saveLogoDarkBtn, logoDarkFile, uploadLogoDarkBtn, clearLogoDarkBtn, 'pickcatLogoDark', logoDarkState);
 
     cursorItems.forEach(item => {
         item.addEventListener('click', () => {
@@ -3939,6 +4975,30 @@ function createSettingsPanel() {
     // 重置：用面板内二次确认代替原生 confirm（原生对话框被浏览器「阻止此页面创建更多对话框」拦掉后就点不动了）
     let resetTimer = 0;
     const resetCancelBtn = shadow.getElementById('resetCancelBtn');
+    const replayOnboardCard = shadow.getElementById('replayOnboardCard');
+    if (replayOnboardCard) {
+        const startTour = () => {
+            const api = window.__pickcatOnboard;
+            if (api && api.start) { panel.classList.remove('open'); api.start(true); }
+            else alert('新手引导还没加载完，刷新页面后再试一次');
+        };
+        replayOnboardCard.addEventListener('click', startTour);
+        replayOnboardCard.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); startTour(); }
+        });
+        replayOnboardCard.addEventListener('mouseenter', () => {
+            replayOnboardCard.style.transform = 'translateY(-2px)';
+            replayOnboardCard.style.boxShadow = '0 12px 30px rgba(79,70,229,0.20), inset 0 1px 0 rgba(255,255,255,0.55)';
+            replayOnboardCard.style.borderColor = 'rgba(99,102,241,0.46)';
+        });
+        replayOnboardCard.addEventListener('mouseleave', () => {
+            replayOnboardCard.style.transform = 'none';
+            replayOnboardCard.style.boxShadow = '0 6px 20px rgba(79,70,229,0.10), inset 0 1px 0 rgba(255,255,255,0.45)';
+            replayOnboardCard.style.borderColor = 'rgba(99,102,241,0.28)';
+        });
+        replayOnboardCard.addEventListener('mousedown', () => { replayOnboardCard.style.transform = 'scale(0.985)'; });
+        replayOnboardCard.addEventListener('mouseup', () => { replayOnboardCard.style.transform = 'translateY(-2px)'; });
+    }
 
     function disarmReset() {
         clearTimeout(resetTimer);
@@ -3976,6 +5036,15 @@ function createSettingsPanel() {
 
     refreshPanelUI();
 
+    // 月度总结：打开带 hash 的通知链接时直接跳到对应月份；每月首次访问自动补上上个月
+    setTimeout(function () {
+        try { sumHandleHash(); } catch (e) { /* ignore */ }
+        pcAutoSummaryIfNeeded().then(function () {
+            if (sumTabLoaded) sumLoadHistory();
+            else if (location.hash.indexOf('#pickcat-summary-') === 0) sumHandleHash();
+        }).catch(function () { });
+    }, 3000);
+
     // 创意工坊：挂到侧栏第 4 个标签（延后一帧，等模块常量初始化完）
     setTimeout(() => {
         try {
@@ -3991,7 +5060,7 @@ function createSettingsPanel() {
 // ==========================================
 function loadAllConfigs(callback) {
     chrome.storage.local.get([
-        'pickcatBgUrl', 'pickcatBgBase64', 'pickcatMaskEnabled', 'pickcatCursor', 'pickcatCustomCursor', 'pickcatLogo', 'pickcatLogoOn', 'pickcatGlassSite', 'pickcatPostPopup', 'pickcatBellPreview',
+        'pickcatBgUrl', 'pickcatBgBase64', 'pickcatMaskEnabled', 'pickcatCursor', 'pickcatCustomCursor', 'pickcatLogo', 'pickcatLogoOn', 'pickcatLogoSplit', 'pickcatLogoLight', 'pickcatLogoDark', 'pickcatGlassSite', 'pickcatPostPopup', 'pickcatBellPreview',
         'pickcatHideCat', 'pickcatKitten4', 'pickcatShortcutSet', 'pickcatCategoryList', 'pickcatCreationGrid',
         'pickcatWidgets', 'pickcatWidgetsV', 'pickcatMuyuCount', CLAIMS_KEY
     ], (res) => {
@@ -4015,6 +5084,9 @@ function loadAllConfigs(callback) {
         config.maskEnabled = pick('pickcatMaskEnabled', res.pickcatMaskEnabled === true) === true;
         config.logo = pick('pickcatLogo', res.pickcatLogo || '');
         config.logoOn = pick('pickcatLogoOn', res.pickcatLogoOn !== false) === true;
+        config.logoSplit = res.pickcatLogoSplit === true;
+        config.logoLight = res.pickcatLogoLight || '';
+        config.logoDark = res.pickcatLogoDark || '';
         config.glassSite = pick('pickcatGlassSite', res.pickcatGlassSite === true) === true;
         config.postPopup = pick('pickcatPostPopup', res.pickcatPostPopup !== false) === true;
         config.bellPreview = pick('pickcatBellPreview', res.pickcatBellPreview === true) === true;
@@ -4024,7 +5096,7 @@ function loadAllConfigs(callback) {
         muyuCount = parseInt(pick('pickcatMuyuCount', res.pickcatMuyuCount || '0'), 10) || 0;
 
         applyBackground(config.bgUrl, config.bgBase64, config.maskEnabled);
-        applyLogo(config.logoOn ? config.logo : '');
+        applyLogo();
         applyGlassSite(config.glassSite, config.bgUrl, config.bgBase64);
         applyPostPopup(config.postPopup);
         applyBellPreview(config.bellPreview);
@@ -4093,7 +5165,7 @@ function startApp() {
             injectKitten3();
             transformCreationCards(); 
             transformCategoriesToList();
-            applyLogo(config.logoOn ? config.logo : '');
+            applyLogo();
             ensureWidgetDock();
         }, 100); 
     });
@@ -4121,7 +5193,7 @@ try {
 
 chrome.storage.onChanged.addListener((changes) => {
     if (
-        changes.pickcatBgUrl || changes.pickcatBgBase64 || changes.pickcatMaskEnabled || changes.pickcatLogo || changes.pickcatLogoOn || changes.pickcatGlassSite || changes.pickcatPostPopup || changes.pickcatBellPreview ||
+        changes.pickcatBgUrl || changes.pickcatBgBase64 || changes.pickcatMaskEnabled || changes.pickcatLogo || changes.pickcatLogoOn || changes.pickcatLogoSplit || changes.pickcatLogoLight || changes.pickcatLogoDark || changes.pickcatGlassSite || changes.pickcatPostPopup || changes.pickcatBellPreview ||
         changes.pickcatCursor || changes.pickcatCustomCursor ||
         changes.pickcatHideCat || changes.pickcatKitten4 || changes.pickcatShortcutSet || 
         changes.pickcatCategoryList || changes.pickcatCreationGrid || changes.pickcatWidgets
@@ -4239,7 +5311,7 @@ const Workshop = (function () {
     const CATALOG_SOFT_TTL = 10 * 60 * 1000;
     const CATALOG_LOCAL_TTL = 30 * 60 * 1000;
     const REPO_URL = 'https://github.com/lszh2012/Pickcat-Plus';
-    const APPLY_KEYS = ['pickcatBgUrl', 'pickcatBgBase64', 'pickcatMaskEnabled', 'pickcatCursor', 'pickcatCustomCursor', 'pickcatLogo', 'pickcatLogoOn', 'pickcatGlassSite', 'pickcatPostPopup', 'pickcatBellPreview', 'pickcatKitten4', 'pickcatShortcutSet', 'pickcatWidgets', 'pickcatWidgetsV'];
+    const APPLY_KEYS = ['pickcatBgUrl', 'pickcatBgBase64', 'pickcatMaskEnabled', 'pickcatCursor', 'pickcatCustomCursor', 'pickcatLogo', 'pickcatLogoOn', 'pickcatLogoSplit', 'pickcatLogoLight', 'pickcatLogoDark', 'pickcatGlassSite', 'pickcatPostPopup', 'pickcatBellPreview', 'pickcatKitten4', 'pickcatShortcutSet', 'pickcatWidgets', 'pickcatWidgetsV'];
     const ID_RE = /^[a-z0-9][a-z0-9._-]{1,48}$/;
     const PATH_RE = /^[A-Za-z0-9._\/-]+$/;
     const HOST_RE = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
@@ -4640,7 +5712,7 @@ const Workshop = (function () {
     }
 
     function badgeOf(item) {
-        // 注意：这里刻意不出现「官方」二字。PICKCAT Plus 是第三方扩展，
+        // 注意：这里刻意不出现「官方」二字。pickcat plus PRO 是第三方扩展，
         // 在 PICKCAT 站内把「官方」等同于点猫官方，容易被读成冒充。
         if (item.verified === 'official') return '<span class="ws-badge">✅ 内置</span>';
         if (item.verified === 'reviewed') return '<span class="ws-badge">✅ 已审核</span>';
@@ -4848,7 +5920,7 @@ const Workshop = (function () {
         wrap.className = 'ws-modal ws-consent';
         wrap.innerHTML = `<div class="ws-modal-card" style="max-width:520px">
             <h3 class="ws-modal-title">⚠️ 用之前，请先看一眼</h3>
-            <p class="ws-modal-sub">创意工坊里的主题和插件，来自<b>第三方作者</b>，不是点猫官方出品，也不是 PICKCAT Plus 官方审核过的。请在理解下面几条之后再用。</p>
+            <p class="ws-modal-sub">创意工坊里的主题和插件，来自<b>第三方作者</b>，不是点猫官方出品，也不是 pickcat plus PRO 官方审核过的。请在理解下面几条之后再用。</p>
             <div class="ws-perm-list">
                 <div class="ws-perm"><span>📦</span><span class="ws-perm-txt"><b>主题是纯数据</b><br>只是背景图和几条设置，不执行任何代码，风险极低。</span></div>
                 <div class="ws-perm"><span>📜</span><span class="ws-perm-txt"><b>插件是会跑的代码</b><br>它跑在隔离开的沙盒里，看不到你的账号、Cookie 和输入框内容，也读不到网页。</span></div>
@@ -5953,10 +7025,10 @@ const Workshop = (function () {
                     // （以前这里写「加喵后缀需要重填」，但旧版 Pickcat-Plus 的键和新版同名同义，
                     //   背景/遮罩/指针全部自动继承；真正要重填的只有「独立的加喵插件」用户，
                     //   而那种用户是全新安装、storage 是空的，根本走不到这个分支，所以文案放在 README 里就好）
-                    show('⚡ PICKCAT Plus 已更新到 v' + ver + '：原来的设置都还在。新的「创意工坊」在侧栏第 4 个标签喵～');
+                    show('⚡ pickcat plus PRO 已更新到 v' + ver + '：原来的设置都还在。新的「创意工坊」在侧栏第 4 个标签喵～');
                 } else {
                     // 全新安装：欢迎一下
-                    show('🐾 欢迎使用 PICKCAT Plus v' + ver + '，点右边的小球开始折腾喵～');
+                    show('🐾 欢迎使用 pickcat plus PRO v' + ver + '，点右边的小球开始折腾喵～');
                 }
 
                 try {
