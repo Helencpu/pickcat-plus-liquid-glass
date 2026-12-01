@@ -1,5 +1,25 @@
 /**
  * 把一份投稿 JSON 落成仓库里的文件，并幂等地更新 workshop/community.json。
+ *
+ * 输入（由 tools/issue-to-submission.mjs 生成，或手写）：
+ *   {
+ *     "type": "theme" | "plugin",
+ *     "id": "theme-xxx",
+ *     "name": "名字",
+ *     "author": "署名",
+ *     "desc": "一句话简介",
+ *     "version": "1.0.0",
+ *     "code": "CSS 或 JS 全文",
+ *     "htmlClass": "pickcat-theme-xxx",     // 主题可选
+ *     "apply": { "pickcatBgUrl": "..." },   // 主题可选
+ *     "permissions": ["dom-read"],           // 插件
+ *     "hosts": ["api.example.com"],          // 插件
+ *     "mode": "dark", "claims": [...], "settings": [...]   // 都可选
+ *   }
+ *
+ * 用法：
+ *   node tools/publish.mjs --input submission.json
+ *   node tools/publish.mjs --input submission.json --dry-run
  */
 
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
@@ -15,13 +35,17 @@ const PLUGIN_BANNED = [
     { re: /\bimport\s*\(/, msg: '禁止动态 import()' },
     { re: /\brequire\s*\(/, msg: '禁止 require(' },
     { re: /\bchrome\s*\./, msg: '禁止访问 chrome.*' },
-    { re: /\bdocument\s*\./, msg: '禁止直接操作页面 DOM' },
+    { re: /\bdocument\s*\./, msg: '禁止直接操作页面 DOM（用 PickcatPlus.getPostContent()）' },
     { re: /\bwindow\s*\.\s*parent\b/, msg: '禁止访问 window.parent' },
     { re: /\blocalStorage\b/, msg: '禁止使用 localStorage' },
     { re: /<script/i, msg: '禁止拼接 script 标签' }
 ];
 
-function die(msg) { console.error('❌ ' + msg); process.exit(1); }
+function die(msg) {
+    console.error('❌ ' + msg);
+    process.exit(1);
+}
+
 function argOf(name, dflt) {
     const i = process.argv.indexOf(name);
     return i >= 0 ? process.argv[i + 1] : dflt;
@@ -38,8 +62,12 @@ function auditPlugin(code, perms, hosts) {
     PLUGIN_BANNED.forEach((b) => {
         if (b.re.test(code)) problems.push(b.msg);
     });
-    if (perms.indexOf('network') >= 0 && !hosts.length) problems.push('声明了 network 权限但没有 hosts 白名单');
-    if (hosts.length && perms.indexOf('network') < 0) problems.push('写了 hosts 但没声明 network 权限');
+    if (perms.indexOf('network') >= 0 && !hosts.length) {
+        problems.push('声明了 network 权限但没有 hosts 白名单');
+    }
+    if (hosts.length && perms.indexOf('network') < 0) {
+        problems.push('写了 hosts 但没声明 network 权限');
+    }
     hosts.forEach((h) => {
         if (!/^[a-z0-9*.-]+\.[a-z]{2,}$/i.test(h)) problems.push('hosts 格式不对：' + h);
         if (h.replace('*.', '').indexOf('.') < 0) problems.push('hosts 不能是顶级域：' + h);
@@ -96,27 +124,36 @@ function main() {
     if (!input) die('用法：node tools/publish.mjs --input submission.json [--dry-run]');
 
     let sub;
-    try { sub = JSON.parse(readFileSync(input, 'utf8')); }
-    catch (e) { die('读不了 ' + input + '：' + (e && e.message)); }
+    try {
+        sub = JSON.parse(readFileSync(input, 'utf8'));
+    } catch (e) {
+        die('读不了 ' + input + '：' + (e && e.message));
+    }
 
+    // ---- 1. 基本字段 ----
     sub.id = String(sub.id || '').trim().toLowerCase();
-    if (!ID_RE.test(sub.id)) die('id 不合法：' + sub.id);
+    if (!ID_RE.test(sub.id)) die('id 不合法：' + sub.id + '（只能小写字母/数字/._-，2~49 位）');
     if (!sub.name) die('缺少名字');
     if (!sub.code) die('缺少代码内容');
     if (sub.type !== 'theme' && sub.type !== 'plugin') die('type 只能是 theme 或 plugin');
 
+    // ---- 2. 内容审计 ----
     if (sub.type === 'theme') {
         const problems = auditCss(sub.code, { id: sub.id, htmlClass: sub.htmlClass || ('pickcat-theme-' + String(sub.id).replace(/^theme[-_]/i, '')) });
         const errors = problems.filter((p) => p.level === 'error');
         if (errors.length) {
             console.error(formatReport(sub.id, problems));
-            die('样式没通过白名单审计');
+            die('样式没通过白名单审计，见上面的原因');
         }
     } else {
         const problems = auditPlugin(sub.code, sub.permissions || [], sub.hosts || []);
-        if (problems.length) { problems.forEach((p) => console.error('❌ ' + p)); die('插件没通过机器审查'); }
+        if (problems.length) {
+            problems.forEach((p) => console.error('❌ ' + p));
+            die('插件没通过机器审查');
+        }
     }
 
+    // ---- 3. 写文件 ----
     const item = buildItem(sub);
     const target = sub.type === 'theme' ? item.cssFile : item.entry;
     const catalogRaw = existsSync(CATALOG) ? JSON.parse(readFileSync(CATALOG, 'utf8')) : { schema: 1, items: [] };
@@ -130,7 +167,10 @@ function main() {
     ];
     plan.forEach((l) => console.log(l));
 
-    if (dryRun) { console.log('\n--dry-run：没有写入任何文件'); return; }
+    if (dryRun) {
+        console.log('\n--dry-run：没有写入任何文件');
+        return;
+    }
 
     writeFileSync(target, sub.code.replace(/\r\n/g, '\n'), 'utf8');
     writeFileSync(CATALOG, JSON.stringify(next, null, 2) + '\n', 'utf8');

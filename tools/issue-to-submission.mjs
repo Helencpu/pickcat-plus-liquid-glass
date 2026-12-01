@@ -1,5 +1,22 @@
 /**
  * 把 GitHub Issue 表单（.github/ISSUE_TEMPLATE/workshop-submission.yml）解析成投稿 JSON。
+ *
+ * Issue 表单渲染出来的正文长这样：
+ *   ### 名字
+ *
+ *   薄荷海
+ *
+ *   ### 代码内容（CSS 或 JS 全文，直接粘贴）
+ *
+ *   ```text
+ *   .x { color: red }
+ *   ```
+ *
+ * 所以「按 `### ` 切块 → 标签归一 → 取值」就够了。
+ *
+ * 用法：
+ *   node tools/issue-to-submission.mjs --body-file body.md --out submission.json
+ *   node tools/issue-to-submission.mjs --body-file body.md --print
  */
 
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -24,6 +41,7 @@ const NONE = ['_No response_', 'No response', '无', '空', ''];
 function clean(text) {
     let t = String(text || '').trim();
     if (NONE.indexOf(t) >= 0) return '';
+    // 去掉 ```lang ... ``` 包裹
     const fence = t.match(/^```[a-zA-Z]*\n([\s\S]*?)\n```$/);
     if (fence) t = fence[1];
     return t.trim();
@@ -32,6 +50,8 @@ function clean(text) {
 function parseBody(body) {
     const out = {};
     if (!body) return out;
+
+    // 按行扫描：遇到 `### xxx` 就开始一个新块
     const lines = String(body).replace(/\r\n/g, '\n').split('\n');
     let cur = null;
     let buf = [];
@@ -138,6 +158,7 @@ function main() {
 
     if (!sub.id || !sub.name || !sub.code) {
         console.error('❌ 投稿信息不完整：id / 名字 / 代码内容 都是必填的');
+        console.error('   解析到：' + JSON.stringify(Object.keys(fields)));
         process.exit(1);
     }
 
