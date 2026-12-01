@@ -1647,19 +1647,57 @@ function processLinks() {
     });
 }
 
-// ---- 顶部栏小组件（天气 / 木鱼）----
+// ---- 小组件（天气 / 木鱼 / 倒数日）----
 const WIDGET_HOST_ID = 'pickcat-widget-host';
 const WIDGET_CELL = 28;
 const WIDGET_ROWS = 1;
-const WIDGET_LAYOUT = '3';
+const WIDGET_LAYOUT = '4';
+const COUNTDOWN_KEY = 'pickcatCountdown';
 const WIDGET_DEFS = {
     weather: { h: 1 },
-    muyu: { h: 1 }
+    muyu: { h: 1 },
+    countdown: { h: 1 }
 };
-const WIDGET_DEFAULT = [{ id: 'weather', col: 0, row: 0 }, { id: 'muyu', col: 3, row: 0 }];
-let widgetGrid = { cols: 6, gap: 4, sizes: { weather: { w: 3, h: 1 }, muyu: { w: 3, h: 1 } } };
+const WIDGET_DEFAULT = [{ id: 'weather', col: 0, row: 0 }, { id: 'muyu', col: 3, row: 0 }, { id: 'countdown', col: 0, row: 1 }];
+let widgetGrid = { cols: 6, gap: 4, sizes: { weather: { w: 3, h: 1 }, muyu: { w: 3, h: 1 }, countdown: { w: 3, h: 1 } } };
 let muyuCount = 0;
 let weatherCache = null;
+let countdownData = { title: '倒数日', date: '' };
+let widgetExpanded = false;
+
+function parseCountdown(raw) {
+    if (!raw) return { title: '倒数日', date: '' };
+    try {
+        const d = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        return {
+            title: String((d && d.title) || '倒数日').slice(0, 24),
+            date: /^\d{4}-\d{2}-\d{2}$/.test(String((d && d.date) || '')) ? String(d.date) : ''
+        };
+    } catch (e) { return { title: '倒数日', date: '' }; }
+}
+
+function countdownDays(date) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return null;
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const target = new Date(date + 'T00:00:00');
+    if (isNaN(target.getTime())) return null;
+    return Math.round((target.getTime() - today.getTime()) / 86400000);
+}
+
+function countdownLabel(date) {
+    const diff = countdownDays(date);
+    if (diff === null) return '未设置日期';
+    if (diff > 0) return '还有 ' + diff + ' 天';
+    if (diff === 0) return '就是今天';
+    return '已过去 ' + (-diff) + ' 天';
+}
+
+function defaultCountdownDate() {
+    const d = new Date();
+    d.setDate(d.getDate() + 7);
+    return d.toISOString().slice(0, 10);
+}
 
 function widgetSize(id) {
     const s = widgetGrid.sizes && widgetGrid.sizes[id];
@@ -1670,10 +1708,15 @@ function widgetSize(id) {
 function widgetSizesFor(cols) {
     const weather = Math.max(2, Math.min(6, cols - 2));
     const muyu = Math.max(2, Math.min(4, cols - weather));
-    return { weather: { w: weather, h: 1 }, muyu: { w: muyu, h: 1 } };
+    return { weather: { w: weather, h: 1 }, muyu: { w: muyu, h: 1 }, countdown: { w: Math.max(2, Math.min(6, cols - 2)), h: 1 } };
 }
 
 function computeWidgetGrid(host) {
+    // Dock 模式下小组件改成右侧竖排，不再按顶栏剩余宽度算格子
+    if (document.documentElement.classList.contains('pickcat-pro-dock-on')) {
+        widgetGrid = { cols: 1, gap: 8, safeRight: 1, sizes: { weather: { w: 1, h: 1 }, muyu: { w: 1, h: 1 }, countdown: { w: 1, h: 1 } } };
+        return widgetGrid;
+    }
     const header = document.querySelector('header[class*="h-16"]');
     const right = header && header.querySelector('.ml-auto');
     if (!header || !right) {
@@ -1783,19 +1826,8 @@ function resolveWeatherLoc() {
 }
 
 function paintWeather() {
-    const host = document.getElementById(WIDGET_HOST_ID);
-    const sh = host && host.shadowRoot;
-    if (!sh || !weatherCache) return;
-    const ico = sh.querySelector('.w-weather .ico');
-    const temp = sh.querySelector('.w-weather .temp');
-    const city = sh.querySelector('.w-weather .city');
-    if (ico) ico.textContent = weatherEmoji(weatherCache.code);
-    if (temp) temp.textContent = weatherCache.t + '°';
-    if (!city && weatherCache.city && !widgetDrag) {
-        try { renderWidgetDock(); } catch (e) { /* ignore */ }
-        return;
-    }
-    if (city && weatherCache.city) city.textContent = weatherCache.city;
+    if (!weatherCache) return;
+    try { renderWidgetDock(); } catch (e) { /* ignore */ }
 }
 
 function loadWeather(force) {
@@ -1804,17 +1836,26 @@ function loadWeather(force) {
     resolveWeatherLoc().then((loc) => {
         const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + Number(loc.lat).toFixed(4) +
             '&longitude=' + Number(loc.lon).toFixed(4) +
-            '&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&timezone=auto';
+            '&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m' +
+            '&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=1';
         return fetch(url).then((r) => r.json()).then((d) => {
             const cur = d && d.current;
             if (!cur || cur.temperature_2m === null || cur.temperature_2m === undefined) return;
+            const daily = (d && d.daily) || {};
+            const num = (v) => (v === null || v === undefined || isNaN(Number(v)) ? null : Math.round(Number(v)));
             weatherCache = {
                 ts: Date.now(),
                 t: Math.round(cur.temperature_2m),
                 code: cur.weather_code,
-                hum: cur.relative_humidity_2m,
+                hum: num(cur.relative_humidity_2m),
+                wind: num(cur.wind_speed_10m),
+                apparent: num(cur.apparent_temperature),
+                max: num((daily.temperature_2m_max || [])[0]),
+                min: num((daily.temperature_2m_min || [])[0]),
+                precip: num((daily.precipitation_probability_max || [])[0]),
                 city: loc.city || ''
             };
+            try { chrome.storage.local.set({ pickcatWeatherCache: JSON.stringify(weatherCache) }); } catch (e) { /* ignore */ }
             paintWeather();
         });
     }).catch(() => {
@@ -1853,17 +1894,23 @@ function saveWidgets(list) {
 function renderWidgetDock() {
     let items = (config.widgets || []).filter((it) => WIDGET_DEFS[it.id]);
     const header = document.querySelector('header[class*="h-16"]');
+    const barMode = document.documentElement.classList.contains('pickcat-pro-bar-on');
     let host = document.getElementById(WIDGET_HOST_ID);
-    if (!header) {
+    if (!header && !barMode) {
         if (host) host.remove();
         return;
     }
-    if (!host || !host.isConnected) {
+    if (!host) {
         host = document.createElement('div');
         host.id = WIDGET_HOST_ID;
-        const right = header.querySelector('.ml-auto');
-        if (right && right.parentElement === header) header.insertBefore(host, right);
-        else header.appendChild(host);
+        if (barMode) {
+            const barWidgets = document.getElementById('pickcat-pro-bar-widgets');
+            (barWidgets || document.body).appendChild(host);
+        } else {
+            const right = header.querySelector('.ml-auto');
+            if (right && right.parentElement === header) header.insertBefore(host, right);
+            else header.appendChild(host);
+        }
     }
 
     const dark = isDarkMode();
@@ -1872,7 +1919,7 @@ function renderWidgetDock() {
     computeWidgetGrid(host);
     const gap = widgetGrid.gap;
 
-    if (config.widgetsV !== WIDGET_LAYOUT && items.length) {
+    if (!barMode && config.widgetsV !== WIDGET_LAYOUT && items.length) {
         const migrated = [];
         let c = widgetGrid.safeRight || widgetGrid.cols;
         items.slice().reverse().forEach((it) => {
@@ -1889,39 +1936,79 @@ function renderWidgetDock() {
         } catch (e) { /* ignore */ }
     }
 
-    const dockW = widgetGrid.cols * WIDGET_CELL + (widgetGrid.cols - 1) * gap;
-    const headerRect = header.getBoundingClientRect();
-    const rightGroup = header.querySelector('.ml-auto');
-    const rightLeft = rightGroup ? rightGroup.getBoundingClientRect().left : headerRect.right;
-    host.style.position = 'absolute';
-    host.style.top = '50%';
-    host.style.transform = 'translateY(-50%)';
-    host.style.left = Math.max(6, rightLeft - headerRect.left - dockW - 14) + 'px';
-    host.style.width = dockW + 'px';
+    if (barMode) {
+        const barWidgets = document.getElementById('pickcat-pro-bar-widgets');
+        if (barWidgets && host.parentElement !== barWidgets) barWidgets.appendChild(host);
+        host.style.position = 'relative';
+        host.style.top = 'auto';
+        host.style.left = 'auto';
+        host.style.transform = 'none';
+        host.style.width = 'auto';
+        host.style.maxWidth = '430px';
+        host.style.margin = '0';
+        host.style.alignSelf = 'center';
+        host.style.zIndex = 'auto';
+        host.style.pointerEvents = 'auto';
+    } else {
+        const dockW = widgetGrid.cols * WIDGET_CELL + (widgetGrid.cols - 1) * gap;
+        const headerRect = header.getBoundingClientRect();
+        const rightGroup = header.querySelector('.ml-auto');
+        const rightLeft = rightGroup ? rightGroup.getBoundingClientRect().left : headerRect.right;
+        host.style.position = 'absolute';
+        host.style.top = '50%';
+        host.style.transform = 'translateY(-50%)';
+        host.style.left = Math.max(6, rightLeft - headerRect.left - dockW - 14) + 'px';
+        host.style.width = dockW + 'px';
+        host.style.maxWidth = 'none';
+        host.style.zIndex = 'auto';
+    }
+
+    const cityText = (weatherCache && weatherCache.city) || (weatherLoc && weatherLoc.city) || '';
+    const wxRange = weatherCache && weatherCache.max !== null && weatherCache.max !== undefined && weatherCache.min !== null && weatherCache.min !== undefined
+        ? weatherCache.min + '°~' + weatherCache.max + '°' : '--°';
+    const wxDetail = weatherCache
+        ? [
+            weatherCache.apparent !== undefined && weatherCache.apparent !== null ? '体感 ' + weatherCache.apparent + '°' : '',
+            weatherCache.precip !== undefined && weatherCache.precip !== null ? '降水 ' + weatherCache.precip + '%' : '',
+            weatherCache.hum !== undefined && weatherCache.hum !== null ? '湿度 ' + weatherCache.hum + '%' : '',
+            weatherCache.wind !== undefined && weatherCache.wind !== null ? '风 ' + weatherCache.wind + 'km/h' : ''
+        ].filter(Boolean).join(' · ') || '实时天气'
+        : '正在获取天气…';
+    const cdLabel = countdownLabel(countdownData.date);
+    const cdClass = countdownData.date && countdownDays(countdownData.date) < 0 ? 'past' : '';
+
     const placedNow = [];
     const cards = items.map((it) => {
         const def = widgetSize(it.id);
         let pos = widgetClamp(it.col, it.row, it.id);
-        if (widgetOverlapCheck(placedNow, it.id, pos.col, pos.row)) pos = widgetFreeSlot(placedNow, it.id);
-        placedNow.push({ id: it.id, col: pos.col, row: pos.row });
-        const area = 'grid-column:' + (pos.col + 1) + '/span ' + def.w + ';grid-row:' + (pos.row + 1) + '/span ' + def.h + ';';
+        if (!barMode && widgetOverlapCheck(placedNow, it.id, pos.col, pos.row)) pos = widgetFreeSlot(placedNow, it.id);
+        if (!barMode) placedNow.push({ id: it.id, col: pos.col, row: pos.row });
+        const area = barMode ? '' : 'grid-column:' + (pos.col + 1) + '/span ' + def.w + ';grid-row:' + (pos.row + 1) + '/span ' + def.h + ';';
         if (it.id === 'weather') {
-            const cityText = (weatherCache && weatherCache.city) || (weatherLoc && weatherLoc.city) || '';
-            const city = (def.w >= 3 && cityText) ? '<i class="city">' + cityText + '</i>' : '';
             return '<div class="w-card w-weather" style="' + area + '"><span class="ico">' +
                 (weatherCache ? weatherEmoji(weatherCache.code) : '⛅') + '</span><span class="txt"><b class="temp">' +
-                (weatherCache ? weatherCache.t + '°' : '--°') + '</b>' + city + '</span></div>';
+                (weatherCache ? weatherCache.t + '°' : '--°') + '</b><i class="range">' + wxRange + '</i>' +
+                (cityText ? '<i class="city">' + cityText + '</i>' : '') + '</span>' +
+                '<span class="detail">' + wxDetail + '</span></div>';
         }
-        const label = def.w >= 3 ? '功德 ' : '';
-        const count = def.w >= 2 ? muyuCount : '';
+        if (it.id === 'countdown') {
+            return '<div class="w-card w-countdown" style="' + area + '"><span class="ico">📅</span><span class="txt">' +
+                '<b class="cd-title">' + (countdownData.title || '倒数日') + '</b>' +
+                '<i class="cd-label ' + cdClass + '">' + cdLabel + '</i>' +
+                (countdownData.date ? '<i class="cd-date">' + countdownData.date + '</i>' : '') + '</span>' +
+                '<span class="detail">' + (countdownData.date ? '目标日期 ' + countdownData.date : '在扩展设置「顶部栏小组件」里选日期') + '</span></div>';
+        }
+        const label = barMode ? '' : (def.w >= 3 ? '功德 ' : '');
+        const count = barMode ? muyuCount : (def.w >= 2 ? muyuCount : '');
         return '<button class="w-card w-muyu" style="' + area + '" type="button"><span class="fish">🐟</span><span class="merit">' +
-            label + count + '</span></button>';
+            label + count + '</span><span class="detail">点一下积一点功德 · 共 ' + muyuCount + ' 次</span></button>';
     }).join('');
 
     shadow.innerHTML = `
         <style>
             :host { display: block; align-self: center; position: relative; pointer-events: none; }
             .dock { display: grid; gap: ${gap}px; grid-template-columns: repeat(${widgetGrid.cols}, ${WIDGET_CELL}px); grid-auto-rows: ${WIDGET_CELL}px; min-height: ${WIDGET_ROWS * WIDGET_CELL + (WIDGET_ROWS - 1) * gap}px; }
+            .dock.bar-mode { display: flex; align-items: flex-start; gap: 8px; min-height: 0; }
             .w-card { pointer-events: auto; }
             .w-card {
                 display: flex; align-items: center; gap: 6px; padding: 0 8px; overflow: hidden; box-sizing: border-box;
@@ -1932,17 +2019,40 @@ function renderWidgetDock() {
                 -webkit-backdrop-filter: blur(18px) saturate(175%); backdrop-filter: blur(18px) saturate(175%);
                 box-shadow: inset 0 1px 0 ${dark ? 'rgba(255,255,255,.14)' : 'rgba(255,255,255,.85)'}, 0 4px 12px rgba(20,30,50,.08);
             }
+            .bar-mode .w-card {
+                position: relative; flex: 0 0 auto; height: 44px; border-radius: 13px;
+                transition: height .38s cubic-bezier(.2,.8,.2,1), background .2s ease, box-shadow .2s ease;
+            }
+            .bar-mode .w-weather { width: 164px; }
+            .bar-mode .w-countdown { width: 156px; }
+            .bar-mode .w-muyu { width: 92px; }
+            :host(.expanded) .bar-mode .w-card { height: 96px; align-items: flex-start; padding-top: 9px; }
+            :host(.expanded) .bar-mode .w-card { box-shadow: inset 0 1px 0 ${dark ? 'rgba(255,255,255,.18)' : 'rgba(255,255,255,.94)'}, 0 14px 28px rgba(20,30,50,.16); }
             .w-weather .ico { font-size: 15px; line-height: 1; }
-            .w-weather .txt { display: flex; flex-direction: row; align-items: baseline; gap: 4px; line-height: 1; min-width: 0; }
+            .w-weather .txt { display: flex; flex-direction: row; align-items: baseline; gap: 5px; line-height: 1; min-width: 0; }
+            .bar-mode .w-weather .txt { flex-wrap: wrap; align-items: center; row-gap: 4px; }
             .w-weather .temp { font-size: 13px; font-weight: 700; }
+            .w-weather .range { font-size: 10px; font-style: normal; opacity: .72; white-space: nowrap; }
             .w-weather .city { font-size: 9.5px; font-style: normal; opacity: .68; white-space: nowrap; }
+            .w-countdown .ico { font-size: 15px; line-height: 1; }
+            .w-countdown .txt { display: flex; flex-direction: column; gap: 3px; min-width: 0; line-height: 1.1; }
+            .w-countdown .cd-title { font-size: 11px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 104px; }
+            .w-countdown .cd-label { font-size: 10.5px; font-style: normal; font-weight: 700; color: ${dark ? '#9ec5ff' : '#2f6bdb'}; white-space: nowrap; }
+            .w-countdown .cd-label.past { color: ${dark ? '#ffb4a8' : '#d64635'}; }
+            .w-countdown .cd-date { font-size: 9px; font-style: normal; opacity: .58; white-space: nowrap; }
             .w-muyu { cursor: pointer; justify-content: center; padding: 0 6px; font: inherit; transition: transform .18s cubic-bezier(.32,.72,0,1); }
             .w-muyu:active { transform: scale(.94); }
             .w-muyu .fish { font-size: 17px; line-height: 1; }
             .w-muyu .merit { font-size: 10px; font-weight: 600; white-space: nowrap; }
+            .w-card .detail {
+                display: none; position: absolute; left: 10px; right: 10px; bottom: 8px;
+                font-size: 9.5px; line-height: 1.35; opacity: .72; white-space: normal;
+                border-top: 1px solid ${dark ? 'rgba(255,255,255,.12)' : 'rgba(20,30,50,.10)'}; padding-top: 5px;
+            }
+            :host(.expanded) .bar-mode .w-card .detail { display: block; }
             .w-pop { position: absolute; font-size: 11px; font-weight: 700; color: #fa322d; pointer-events: none; }
         </style>
-        <div class="dock">${cards}</div>
+        <div class="dock ${barMode ? 'bar-mode' : ''}">${cards}</div>
     `;
 
     const muyu = shadow.querySelector('.w-muyu');
@@ -1950,7 +2060,7 @@ function renderWidgetDock() {
         muyu.addEventListener('click', () => {
             muyuCount += 1;
             const merit = shadow.querySelector('.w-muyu .merit');
-            if (merit) merit.textContent = '功德 ' + muyuCount;
+            if (merit) merit.textContent = (barMode ? '' : '功德 ') + muyuCount;
             try { chrome.storage.local.set({ pickcatMuyuCount: String(muyuCount) }); } catch (e) { /* ignore */ }
             const pop = document.createElement('span');
             pop.className = 'w-pop';
@@ -1962,9 +2072,45 @@ function renderWidgetDock() {
             bellTween(pop, { o: 1, y: 0, s: 1 }, { o: 0, y: -18, s: 1 }, 600, () => pop.remove());
         });
     }
+    bindWidgetExpansion(host);
     host.__rendered = true;
     loadWeather();
+    updateWidgetExpansion();
 }
+
+let widgetExpansionBound = false;
+function updateWidgetExpansion() {
+    const host = document.getElementById(WIDGET_HOST_ID);
+    if (!host) return;
+    const barHover = document.documentElement.classList.contains('pickcat-bar-hover');
+    const on = barHover || host.classList.contains('manual-open') || (host.matches && host.matches(':hover'));
+    if (widgetExpanded === on && host.classList.contains('expanded') === on) return;
+    widgetExpanded = on;
+    host.classList.toggle('expanded', on);
+}
+
+function bindWidgetExpansion(host) {
+    if (host.__expansionBound) return;
+    host.__expansionBound = true;
+    host.addEventListener('mouseenter', () => {
+        host.classList.add('manual-open');
+        updateWidgetExpansion();
+    });
+    host.addEventListener('mouseleave', () => {
+        host.classList.remove('manual-open');
+        updateWidgetExpansion();
+    });
+    if (!widgetExpansionBound) {
+        widgetExpansionBound = true;
+        new MutationObserver(updateWidgetExpansion).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    }
+}
+
+window.addEventListener('pickcat-pro-bar-ready', () => {
+    try { renderWidgetDock(); } catch (e) { /* ignore */ }
+});
+window.addEventListener('pickcat-pro-bar-hover', updateWidgetExpansion);
+window.renderWidgetDock = renderWidgetDock;
 
 
 const WDRAG_ID = 'pickcat-widget-drag';
@@ -2099,11 +2245,25 @@ function removeWidget(id) {
     refreshWidgetPanel();
 }
 
+function addWidget(id) {
+    if (!WIDGET_DEFS[id]) return;
+    if ((config.widgets || []).some((it) => it.id === id)) return;
+    const base = (config.widgets || []).filter((it) => WIDGET_DEFS[it.id]);
+    base.push({ id, col: 0, row: 0 });
+    if (id === 'countdown' && !countdownData.date) {
+        countdownData = { title: countdownData.title || '倒数日', date: defaultCountdownDate() };
+        try { chrome.storage.local.set({ [COUNTDOWN_KEY]: JSON.stringify(countdownData) }); } catch (e) { /* ignore */ }
+    }
+    saveWidgets(base);
+    refreshWidgetPanel();
+}
+
 function widgetPanelMarkup() {
     const placed = (config.widgets || []).filter((it) => WIDGET_DEFS[it.id]);
     const defs = {
-        weather: { icon: '⛅', name: '天气', desc: '顶部栏实时温度，点开即看' },
-        muyu: { icon: '🐟', name: '电子木鱼', desc: '点一下积一点功德' }
+        weather: { icon: '⛅', name: '天气', desc: '当前温度、今日最高最低温与详情' },
+        muyu: { icon: '🐟', name: '电子木鱼', desc: '点一下积一点功德' },
+        countdown: { icon: '📅', name: '倒数日', desc: '选一个日期，显示还有 / 已过去多少天' }
     };
     const cards = Object.keys(WIDGET_DEFS).map((id) => {
         const d = defs[id];
@@ -2112,14 +2272,17 @@ function widgetPanelMarkup() {
             '<div class="wp-icon">' + d.icon + '</div>' +
             '<div class="wp-meta"><div class="wp-name">' + d.name + '</div>' +
             '<div class="wp-desc">' + d.desc + '</div></div>' +
-            (on ? '<div class="wp-badge">已放置</div>' : '') +
+            (on ? '<div class="wp-badge">已放置</div>' : '<button class="wp-add" data-add="' + id + '">添加</button>') +
             '</div>';
     }).join('');
     const rows = placed.length ? placed.map((it) => {
         const d = defs[it.id];
         const pos = widgetClamp(it.col, it.row, it.id);
-        return '<div class="wp-row"><span>' + d.icon + ' ' + d.name + '</span><span class="wp-pos">' +
-            (pos.col + 1) + ' 列</span><button class="wp-del" data-del="' + it.id + '">移除</button></div>';
+        const dateInput = it.id === 'countdown'
+            ? '<label class="wp-date-wrap">日期<input type="date" class="wp-date" data-date="countdown" value="' + (countdownData.date || '') + '"></label>'
+            : '';
+        return '<div class="wp-row"><span>' + d.icon + ' ' + d.name + '</span>' + dateInput +
+            '<span class="wp-pos">' + (pos.col + 1) + ' 列</span><button class="wp-del" data-del="' + it.id + '">移除</button></div>';
     }).join('') : '<div class="wp-empty">还没有放置任何组件</div>';
 
     return `
@@ -2164,6 +2327,10 @@ function widgetPanelMarkup() {
             .wp-name { font-size: 13px; font-weight: 700; }
             .wp-desc { font-size: 11px; opacity: .66; }
             .wp-badge { position: absolute; top: 6px; right: 8px; font-size: 10px; padding: 1px 6px; border-radius: 999px; color: #fff; background: #4F46E5; }
+            .wp-add { position: absolute; top: 6px; right: 8px; border: 1px solid var(--glass-border); background: rgba(255,255,255,0.20); color: inherit; border-radius: 999px; font-size: 10px; padding: 2px 8px; cursor: pointer; }
+            .wp-add:hover { background: rgba(255,255,255,0.42); }
+            .wp-date-wrap { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; opacity: .85; }
+            .wp-date { border: 1px solid var(--glass-border); background: rgba(255,255,255,0.22); color: inherit; border-radius: 8px; padding: 3px 6px; font: inherit; font-size: 11px; color-scheme: light; }
             .wp-sub { margin: 12px 0 4px; font-size: 12px; font-weight: 600; opacity: .8; }
             .wp-row { display: flex; align-items: center; gap: 10px; padding: 6px 2px; font-size: 12px; border-bottom: 1px solid var(--glass-border); }
             .wp-pos { font-size: 11px; opacity: .55; flex: 1; }
@@ -2174,7 +2341,7 @@ function widgetPanelMarkup() {
         <div class="sheet" id="wpSheet">
             <div class="grip" id="wpGrip"></div>
             <div class="head"><span class="title">🧩 顶部栏小组件</span><button class="x" id="wpClose">×</button></div>
-            <div class="tip">按住卡片直接拖到顶部栏空位的方格上，松手放置；拖动时抽屉会自动收下去。</div>
+            <div class="tip">点「添加」把组件放进顶部栏；已放置的可以拖动排序。倒数日直接在「已放置」里选日期，过期后自动显示「已过去 N 天」。</div>
             <div class="wp-lib">${cards}</div>
             <div class="wp-sub">已放置</div>
             <div class="wp-placed">${rows}</div>
@@ -2212,6 +2379,23 @@ function bindWidgetPanel(shadow) {
     shadow.querySelectorAll('.wp-del').forEach((btn) => {
         btn.addEventListener('click', () => removeWidget(btn.getAttribute('data-del')));
     });
+    shadow.querySelectorAll('.wp-add').forEach((btn) => {
+        btn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+        btn.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            addWidget(btn.getAttribute('data-add'));
+        });
+    });
+    const dateInput = shadow.querySelector('[data-date="countdown"]');
+    if (dateInput) {
+        dateInput.addEventListener('change', () => {
+            countdownData = { title: countdownData.title || '倒数日', date: dateInput.value || '' };
+            try { chrome.storage.local.set({ [COUNTDOWN_KEY]: JSON.stringify(countdownData) }); } catch (e) { /* ignore */ }
+            renderWidgetDock();
+            refreshWidgetPanel();
+        });
+    }
 }
 
 function openWidgetSettings() {
@@ -4212,7 +4396,7 @@ function createSettingsPanel() {
                         </div>
                         <div class="section-title" style="margin-top:14px;">现有版本</div>
                         <div class="row-card" style="flex-direction: column; align-items: flex-start; gap: 12px;">
-                            <h3 style="margin:0; color:var(--text-main);">pickcat plus PRO V1.3.0</h3>
+                            <h3 style="margin:0; color:var(--text-main);">pickcat plus PRO V1.4.0</h3>
                             <p style="margin:0; font-size:13px; color:var(--text-muted); line-height:1.6;">
                                 基于社区版定制的个人增强版：液态玻璃主题、苹果式动效，<br>
                                 支持站点 Logo 替换与自定义背景。由 Helencpu 独立维护。
@@ -5062,7 +5246,7 @@ function loadAllConfigs(callback) {
     chrome.storage.local.get([
         'pickcatBgUrl', 'pickcatBgBase64', 'pickcatMaskEnabled', 'pickcatCursor', 'pickcatCustomCursor', 'pickcatLogo', 'pickcatLogoOn', 'pickcatLogoSplit', 'pickcatLogoLight', 'pickcatLogoDark', 'pickcatGlassSite', 'pickcatPostPopup', 'pickcatBellPreview',
         'pickcatHideCat', 'pickcatKitten4', 'pickcatShortcutSet', 'pickcatCategoryList', 'pickcatCreationGrid',
-        'pickcatWidgets', 'pickcatWidgetsV', 'pickcatMuyuCount', CLAIMS_KEY
+        'pickcatWidgets', 'pickcatWidgetsV', 'pickcatMuyuCount', 'pickcatCountdown', CLAIMS_KEY
     ], (res) => {
         // 插件租约覆盖：只在内存里生效，不碰用户存的原始值
         const claims = (res[CLAIMS_KEY] && typeof res[CLAIMS_KEY] === 'object') ? res[CLAIMS_KEY] : {};
@@ -5094,6 +5278,7 @@ function loadAllConfigs(callback) {
         config.widgets = (widgetsParsed || WIDGET_DEFAULT).map((it) => ({ id: it.id, col: it.col, row: it.row }));
         config.widgetsV = res.pickcatWidgetsV || '';
         muyuCount = parseInt(pick('pickcatMuyuCount', res.pickcatMuyuCount || '0'), 10) || 0;
+        countdownData = parseCountdown(pick('pickcatCountdown', res.pickcatCountdown));
 
         applyBackground(config.bgUrl, config.bgBase64, config.maskEnabled);
         applyLogo();

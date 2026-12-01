@@ -1,6 +1,6 @@
 # 🐾 pickcat plus PRO
 
-![Version](https://img.shields.io/badge/Version-v2.2.3-blue.svg)
+![Version](https://img.shields.io/badge/Version-v1.4.0-blue.svg)
 ![Manifest](https://img.shields.io/badge/Manifest-V3-purple.svg)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
 ![Build](https://img.shields.io/badge/build-none-lightgrey.svg)
@@ -173,6 +173,14 @@ v2.1.0 改了目录结构（新增 `sandbox.html` / `sandbox.js` / `workshop/`�
 ---
 
 ## 📝 更新日志
+
+### v1.4.0
+
+- 🧊 **顶栏独立成一条可伸缩玻璃横条**：站点原顶栏收起，Logo、论坛/作品、搜索、创作、通知、账号和小组件都放进一条浮在页面顶部的横条；收起 64px，鼠标悬浮向下展开到 128px。
+- 🌡 **天气组件补全高低温**：卡片常驻显示今日最高/最低温，悬浮展开后看体感、降水概率、湿度和风速。
+- 📅 **新增倒数日组件**：在「顶部栏小组件」列表里添加并直接选日期，未到期显示「还有 N 天」，过期后显示「已过去 N 天」，仍以正数计时。
+- 🧩 **小组件悬浮联动**：鼠标悬浮顶部横条或小组件时，卡片同步长高并露出补充信息；移开后自动收起。
+- 🧭 窄于 1024px 自动回退站点原生顶栏，避免横条挤坏布局。
 
 ### v2.2.3
 

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "pickcat plus PRO",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "更好的 PICKCAT 社区体验！",
   "permissions": [
     "storage",
@@ -29,6 +29,15 @@
         "content.js"
       ],
       "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://pickcat.dao3.fun/*"
+      ],
+      "js": [
+        "pro-ui/topbar.js"
+      ],
+      "run_at": "document_idle"
     },
     {
       "matches": [
