@@ -2258,6 +2258,18 @@ function addWidget(id) {
     refreshWidgetPanel();
 }
 
+function moveWidget(id, dir) {
+    const base = (config.widgets || []).filter((it) => WIDGET_DEFS[it.id]);
+    const from = base.findIndex((it) => it.id === id);
+    const to = from + dir;
+    if (from < 0 || to < 0 || to >= base.length) return;
+    const tmp = base[from];
+    base[from] = base[to];
+    base[to] = tmp;
+    saveWidgets(base);
+    refreshWidgetPanel();
+}
+
 function widgetPanelMarkup() {
     const placed = (config.widgets || []).filter((it) => WIDGET_DEFS[it.id]);
     const defs = {
@@ -2275,14 +2287,20 @@ function widgetPanelMarkup() {
             (on ? '<div class="wp-badge">已放置</div>' : '<button class="wp-add" data-add="' + id + '">添加</button>') +
             '</div>';
     }).join('');
-    const rows = placed.length ? placed.map((it) => {
+    const rows = placed.length ? placed.map((it, index) => {
         const d = defs[it.id];
         const pos = widgetClamp(it.col, it.row, it.id);
+        const barMode = document.documentElement.classList.contains('pickcat-pro-bar-on');
         const dateInput = it.id === 'countdown'
             ? '<label class="wp-date-wrap">日期<input type="date" class="wp-date" data-date="countdown" value="' + (countdownData.date || '') + '"></label>'
             : '';
+        const order = barMode
+            ? '<span class="wp-pos">第 ' + (index + 1) + ' 个</span>' +
+              '<button class="wp-move" data-move="' + it.id + '" data-dir="-1" title="前移"' + (index === 0 ? ' disabled' : '') + '>←</button>' +
+              '<button class="wp-move" data-move="' + it.id + '" data-dir="1" title="后移"' + (index === placed.length - 1 ? ' disabled' : '') + '>→</button>'
+            : '<span class="wp-pos">' + (pos.col + 1) + ' 列</span>';
         return '<div class="wp-row"><span>' + d.icon + ' ' + d.name + '</span>' + dateInput +
-            '<span class="wp-pos">' + (pos.col + 1) + ' 列</span><button class="wp-del" data-del="' + it.id + '">移除</button></div>';
+            order + '<button class="wp-del" data-del="' + it.id + '">移除</button></div>';
     }).join('') : '<div class="wp-empty">还没有放置任何组件</div>';
 
     return `
@@ -2331,6 +2349,8 @@ function widgetPanelMarkup() {
             .wp-add:hover { background: rgba(255,255,255,0.42); }
             .wp-date-wrap { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; opacity: .85; }
             .wp-date { border: 1px solid var(--glass-border); background: rgba(255,255,255,0.22); color: inherit; border-radius: 8px; padding: 3px 6px; font: inherit; font-size: 11px; color-scheme: light; }
+            .wp-move { border: 1px solid var(--glass-border); background: rgba(255,255,255,0.16); color: inherit; border-radius: 7px; width: 22px; height: 22px; padding: 0; font-size: 11px; cursor: pointer; }
+            .wp-move:disabled { opacity: .34; cursor: default; }
             .wp-sub { margin: 12px 0 4px; font-size: 12px; font-weight: 600; opacity: .8; }
             .wp-row { display: flex; align-items: center; gap: 10px; padding: 6px 2px; font-size: 12px; border-bottom: 1px solid var(--glass-border); }
             .wp-pos { font-size: 11px; opacity: .55; flex: 1; }
@@ -2341,7 +2361,7 @@ function widgetPanelMarkup() {
         <div class="sheet" id="wpSheet">
             <div class="grip" id="wpGrip"></div>
             <div class="head"><span class="title">🧩 顶部栏小组件</span><button class="x" id="wpClose">×</button></div>
-            <div class="tip">点「添加」把组件放进顶部栏；已放置的可以拖动排序。倒数日直接在「已放置」里选日期，过期后自动显示「已过去 N 天」。</div>
+            <div class="tip">点「添加」把组件放进顶部栏；用 ← → 调整卡片先后顺序。倒数日直接在「已放置」里选日期，过期后自动显示「已过去 N 天」。</div>
             <div class="wp-lib">${cards}</div>
             <div class="wp-sub">已放置</div>
             <div class="wp-placed">${rows}</div>
@@ -2385,6 +2405,13 @@ function bindWidgetPanel(shadow) {
             ev.preventDefault();
             ev.stopPropagation();
             addWidget(btn.getAttribute('data-add'));
+        });
+    });
+    shadow.querySelectorAll('.wp-move').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            moveWidget(btn.getAttribute('data-move'), Number(btn.getAttribute('data-dir')));
         });
     });
     const dateInput = shadow.querySelector('[data-date="countdown"]');
@@ -4396,7 +4423,7 @@ function createSettingsPanel() {
                         </div>
                         <div class="section-title" style="margin-top:14px;">现有版本</div>
                         <div class="row-card" style="flex-direction: column; align-items: flex-start; gap: 12px;">
-                            <h3 style="margin:0; color:var(--text-main);">pickcat plus PRO V1.4.1</h3>
+                            <h3 style="margin:0; color:var(--text-main);">pickcat plus PRO V1.3.0</h3>
                             <p style="margin:0; font-size:13px; color:var(--text-muted); line-height:1.6;">
                                 基于社区版定制的个人增强版：液态玻璃主题、苹果式动效，<br>
                                 支持站点 Logo 替换与自定义背景。由 Helencpu 独立维护。
