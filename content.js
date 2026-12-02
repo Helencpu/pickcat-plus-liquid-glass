@@ -1658,7 +1658,7 @@ const WIDGET_DEFS = {
     muyu: { h: 1 },
     countdown: { h: 1 }
 };
-const WIDGET_DEFAULT = [{ id: 'weather', col: 0, row: 0 }, { id: 'muyu', col: 3, row: 0 }, { id: 'countdown', col: 0, row: 1 }];
+const WIDGET_DEFAULT = [{ id: 'weather', col: 0, row: 0 }, { id: 'muyu', col: 3, row: 0 }, { id: 'countdown', col: 5, row: 0 }];
 let widgetGrid = { cols: 6, gap: 4, sizes: { weather: { w: 3, h: 1 }, muyu: { w: 3, h: 1 }, countdown: { w: 3, h: 1 } } };
 let muyuCount = 0;
 let weatherCache = null;
@@ -1706,15 +1706,18 @@ function widgetSize(id) {
 }
 
 function widgetSizesFor(cols) {
-    const weather = Math.max(2, Math.min(6, cols - 2));
-    const muyu = Math.max(2, Math.min(4, cols - weather));
-    return { weather: { w: weather, h: 1 }, muyu: { w: muyu, h: 1 }, countdown: { w: Math.max(2, Math.min(6, cols - 2)), h: 1 } };
+    const weather = Math.max(2, Math.min(4, cols - 2));
+    const muyu = Math.max(2, Math.min(3, cols - weather));
+    return { weather: { w: weather, h: 1 }, muyu: { w: muyu, h: 1 }, countdown: { w: Math.max(2, Math.min(4, cols - 2)), h: 1 } };
 }
 
 function computeWidgetGrid(host) {
-    // Dock 模式下小组件改成右侧竖排，不再按顶栏剩余宽度算格子
-    if (document.documentElement.classList.contains('pickcat-pro-dock-on')) {
-        widgetGrid = { cols: 1, gap: 8, safeRight: 1, sizes: { weather: { w: 1, h: 1 }, muyu: { w: 1, h: 1 }, countdown: { w: 1, h: 1 } } };
+    // Dock/顶部横条模式：固定 10 列，卡片按列自由摆放，空位显示灰色占位
+    if (document.documentElement.classList.contains('pickcat-pro-bar-on')) {
+        widgetGrid = {
+            cols: 10, gap: 6, safeRight: 10, cellW: 0, cellH: 44,
+            sizes: { weather: { w: 3, h: 1 }, muyu: { w: 2, h: 1 }, countdown: { w: 3, h: 1 } }
+        };
         return widgetGrid;
     }
     const header = document.querySelector('header[class*="h-16"]');
@@ -1981,9 +1984,9 @@ function renderWidgetDock() {
     const cards = items.map((it) => {
         const def = widgetSize(it.id);
         let pos = widgetClamp(it.col, it.row, it.id);
-        if (!barMode && widgetOverlapCheck(placedNow, it.id, pos.col, pos.row)) pos = widgetFreeSlot(placedNow, it.id);
-        if (!barMode) placedNow.push({ id: it.id, col: pos.col, row: pos.row });
-        const area = barMode ? '' : 'grid-column:' + (pos.col + 1) + '/span ' + def.w + ';grid-row:' + (pos.row + 1) + '/span ' + def.h + ';';
+        if (widgetOverlapCheck(placedNow, it.id, pos.col, pos.row)) pos = widgetFreeSlot(placedNow, it.id);
+        placedNow.push({ id: it.id, col: pos.col, row: pos.row });
+        const area = 'grid-column:' + (pos.col + 1) + '/span ' + def.w + ';grid-row:' + (pos.row + 1) + '/span ' + def.h + ';';
         if (it.id === 'weather') {
             return '<div class="w-card w-weather" style="' + area + '"><span class="ico">' +
                 (weatherCache ? weatherEmoji(weatherCache.code) : '⛅') + '</span><span class="txt"><b class="temp">' +
@@ -2003,12 +2006,19 @@ function renderWidgetDock() {
         return '<button class="w-card w-muyu" style="' + area + '" type="button"><span class="fish">🐟</span><span class="merit">' +
             label + count + '</span><span class="detail">点一下积一点功德 · 共 ' + muyuCount + ' 次</span></button>';
     }).join('');
+    const slots = '';
 
     shadow.innerHTML = `
         <style>
             :host { display: block; align-self: center; position: relative; pointer-events: none; }
             .dock { display: grid; gap: ${gap}px; grid-template-columns: repeat(${widgetGrid.cols}, ${WIDGET_CELL}px); grid-auto-rows: ${WIDGET_CELL}px; min-height: ${WIDGET_ROWS * WIDGET_CELL + (WIDGET_ROWS - 1) * gap}px; }
-            .dock.bar-mode { display: flex; align-items: flex-start; gap: 8px; min-height: 0; width: 100%; }
+            .dock.bar-mode {
+                position: relative; display: grid; width: 100%;
+                grid-template-columns: repeat(${widgetGrid.cols}, minmax(0, 1fr));
+                grid-auto-rows: ${widgetGrid.cellH || 44}px; gap: ${gap}px; min-height: 0;
+            }
+            .bar-mode .grid-slots { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(${widgetGrid.cols}, minmax(0, 1fr)); grid-auto-rows: ${widgetGrid.cellH || 44}px; gap: ${gap}px; pointer-events: none; z-index: 0; }
+            .bar-mode .grid-slots span { border-radius: 13px; border: 1px dashed ${dark ? 'rgba(160,175,200,.22)' : 'rgba(120,135,160,.22)'}; background: ${dark ? 'rgba(120,135,160,.055)' : 'rgba(120,135,160,.05)'}; box-sizing: border-box; }
             .w-card { pointer-events: auto; }
             .w-card {
                 display: flex; align-items: center; gap: 6px; padding: 0 8px; overflow: hidden; box-sizing: border-box;
@@ -2020,12 +2030,9 @@ function renderWidgetDock() {
                 box-shadow: inset 0 1px 0 ${dark ? 'rgba(255,255,255,.14)' : 'rgba(255,255,255,.85)'}, 0 4px 12px rgba(20,30,50,.08);
             }
             .bar-mode .w-card {
-                position: relative; flex: 1 1 0; min-width: 0; height: 44px; border-radius: 13px;
+                position: relative; z-index: 1; min-width: 0; width: auto; height: ${widgetGrid.cellH || 44}px; border-radius: 13px;
                 transition: height .38s cubic-bezier(.2,.8,.2,1), background .2s ease, box-shadow .2s ease;
             }
-            .bar-mode .w-weather { flex: 1.5 1 0; min-width: 142px; }
-            .bar-mode .w-countdown { flex: 1.35 1 0; min-width: 132px; }
-            .bar-mode .w-muyu { flex: .8 1 0; min-width: 82px; }
             :host(.expanded) .bar-mode .w-card { height: 96px; align-items: flex-start; padding-top: 9px; }
             :host(.expanded) .bar-mode .w-card { box-shadow: inset 0 1px 0 ${dark ? 'rgba(255,255,255,.18)' : 'rgba(255,255,255,.94)'}, 0 14px 28px rgba(20,30,50,.16); }
             .w-weather .ico { font-size: 15px; line-height: 1; }
@@ -2052,7 +2059,7 @@ function renderWidgetDock() {
             :host(.expanded) .bar-mode .w-card .detail { display: block; }
             .w-pop { position: absolute; font-size: 11px; font-weight: 700; color: #fa322d; pointer-events: none; }
         </style>
-        <div class="dock ${barMode ? 'bar-mode' : ''}">${cards}</div>
+        <div class="dock ${barMode ? 'bar-mode' : ''}">${slots}${cards}</div>
     `;
 
     const muyu = shadow.querySelector('.w-muyu');
@@ -2082,8 +2089,7 @@ let widgetExpansionBound = false;
 function updateWidgetExpansion() {
     const host = document.getElementById(WIDGET_HOST_ID);
     if (!host) return;
-    const barHover = document.documentElement.classList.contains('pickcat-bar-hover');
-    const on = barHover || host.classList.contains('manual-open') || (host.matches && host.matches(':hover'));
+    const on = host.classList.contains('manual-open') || (host.matches && host.matches(':hover'));
     if (widgetExpanded === on && host.classList.contains('expanded') === on) return;
     widgetExpanded = on;
     host.classList.toggle('expanded', on);
@@ -2148,9 +2154,13 @@ function updateWidgetDrag(clientX, clientY) {
     if (!widgetDrag) return;
     const st = widgetDrag;
     const def = widgetSize(st.id);
-    const step = WIDGET_CELL + widgetGrid.gap;
-    const col = Math.round((clientX - st.rect.left - WIDGET_CELL / 2) / step);
-    const row = Math.round((clientY - st.rect.top - WIDGET_CELL / 2) / step);
+    const gap = widgetGrid.gap;
+    const cellW = st.cellW || WIDGET_CELL;
+    const cellH = st.cellH || WIDGET_CELL;
+    const stepX = cellW + gap;
+    const stepY = cellH + gap;
+    const col = Math.round((clientX - st.rect.left - cellW / 2) / stepX);
+    const row = Math.round((clientY - st.rect.top - cellH / 2) / stepY);
     if (col < 0 || col > widgetGrid.cols - def.w || row < 0 || row > WIDGET_ROWS - def.h) {
         st.col = null;
         st.row = null;
@@ -2163,10 +2173,10 @@ function updateWidgetDrag(clientX, clientY) {
     st.valid = !widgetOverlapCheck(st.list, st.id, col, row);
     if (st.ghost) {
         st.ghost.style.display = 'block';
-        st.ghost.style.left = (6 + col * step) + 'px';
-        st.ghost.style.top = (6 + row * step) + 'px';
-        st.ghost.style.width = (def.w * WIDGET_CELL + (def.w - 1) * widgetGrid.gap) + 'px';
-        st.ghost.style.height = (def.h * WIDGET_CELL + (def.h - 1) * widgetGrid.gap) + 'px';
+        st.ghost.style.left = (col * stepX) + 'px';
+        st.ghost.style.top = (row * stepY) + 'px';
+        st.ghost.style.width = (def.w * cellW + (def.w - 1) * gap) + 'px';
+        st.ghost.style.height = (def.h * cellH + (def.h - 1) * gap) + 'px';
         st.ghost.style.background = st.valid ? 'rgba(100,116,139,0.55)' : 'rgba(239,68,68,0.42)';
     }
 }
@@ -2194,20 +2204,30 @@ function onWidgetDragUp() {
 
 function startWidgetDrag(id) {
     if (!WIDGET_DEFS[id]) return;
+    const barMode = document.documentElement.classList.contains('pickcat-pro-bar-on');
     const header = document.querySelector('header[class*="h-16"]');
-    if (!header) return;
+    if (!header && !barMode) return;
     endWidgetDrag();
     renderWidgetDock();
     const host = document.getElementById(WIDGET_HOST_ID);
     if (!host) return;
     host.style.display = '';
     const rect = host.getBoundingClientRect();
+    const gap = widgetGrid.gap;
+    const cols = widgetGrid.cols;
+    let cellW = WIDGET_CELL;
+    let cellH = WIDGET_CELL;
+    if (barMode) {
+        cellW = Math.max(18, (rect.width - gap * (cols - 1)) / cols);
+        cellH = widgetGrid.cellH || 44;
+    }
+    widgetGrid.cellW = cellW;
     const ov = document.createElement('div');
     ov.id = WDRAG_ID;
-    ov.style.cssText = 'position:fixed;left:' + (rect.left - 6) + 'px;top:' + (rect.top - 6) + 'px;padding:6px;border-radius:14px;z-index:2147483010;pointer-events:none;background:rgba(148,163,184,0.10);';
+    ov.style.cssText = 'position:fixed;left:' + rect.left + 'px;top:' + rect.top + 'px;width:' + rect.width + 'px;z-index:2147483010;pointer-events:none;background:rgba(148,163,184,0.10);border-radius:14px;';
     const grid = document.createElement('div');
-    grid.style.cssText = 'display:grid;grid-template-columns:repeat(' + widgetGrid.cols + ',' + WIDGET_CELL + 'px);grid-auto-rows:' + WIDGET_CELL + 'px;gap:' + widgetGrid.gap + 'px;';
-    for (let i = 0; i < widgetGrid.cols * WIDGET_ROWS; i++) {
+    grid.style.cssText = 'display:grid;grid-template-columns:repeat(' + cols + ',' + cellW + 'px);grid-auto-rows:' + cellH + 'px;gap:' + gap + 'px;';
+    for (let i = 0; i < cols * WIDGET_ROWS; i++) {
         const cell = document.createElement('div');
         cell.style.cssText = 'border-radius:10px;background:rgba(148,163,184,0.16);border:1px dashed rgba(100,116,139,0.45);box-sizing:border-box;';
         grid.appendChild(cell);
@@ -2217,7 +2237,7 @@ function startWidgetDrag(id) {
     ov.appendChild(grid);
     ov.appendChild(ghost);
     document.body.appendChild(ov);
-    widgetDrag = { id, rect, list: (config.widgets || []).slice(), ghost, col: null, row: null, valid: false };
+    widgetDrag = { id, rect, list: (config.widgets || []).slice(), ghost, col: null, row: null, valid: false, cellW, cellH };
     host.style.transition = 'opacity .2s';
     host.style.opacity = '0.35';
     collapseWidgetDrawer();
@@ -2249,7 +2269,8 @@ function addWidget(id) {
     if (!WIDGET_DEFS[id]) return;
     if ((config.widgets || []).some((it) => it.id === id)) return;
     const base = (config.widgets || []).filter((it) => WIDGET_DEFS[it.id]);
-    base.push({ id, col: 0, row: 0 });
+    const slot = widgetFreeSlot(base, id);
+    base.push({ id, col: slot.col, row: slot.row });
     if (id === 'countdown' && !countdownData.date) {
         countdownData = { title: countdownData.title || '倒数日', date: defaultCountdownDate() };
         try { chrome.storage.local.set({ [COUNTDOWN_KEY]: JSON.stringify(countdownData) }); } catch (e) { /* ignore */ }
@@ -2294,11 +2315,7 @@ function widgetPanelMarkup() {
         const dateInput = it.id === 'countdown'
             ? '<label class="wp-date-wrap">日期<input type="date" class="wp-date" data-date="countdown" value="' + (countdownData.date || '') + '"></label>'
             : '';
-        const order = barMode
-            ? '<span class="wp-pos">第 ' + (index + 1) + ' 个</span>' +
-              '<button class="wp-move" data-move="' + it.id + '" data-dir="-1" title="前移"' + (index === 0 ? ' disabled' : '') + '>←</button>' +
-              '<button class="wp-move" data-move="' + it.id + '" data-dir="1" title="后移"' + (index === placed.length - 1 ? ' disabled' : '') + '>→</button>'
-            : '<span class="wp-pos">' + (pos.col + 1) + ' 列</span>';
+        const order = '<span class="wp-pos">第 ' + (pos.col + 1) + ' 格</span>';
         return '<div class="wp-row"><span>' + d.icon + ' ' + d.name + '</span>' + dateInput +
             order + '<button class="wp-del" data-del="' + it.id + '">移除</button></div>';
     }).join('') : '<div class="wp-empty">还没有放置任何组件</div>';
@@ -2361,7 +2378,7 @@ function widgetPanelMarkup() {
         <div class="sheet" id="wpSheet">
             <div class="grip" id="wpGrip"></div>
             <div class="head"><span class="title">🧩 顶部栏小组件</span><button class="x" id="wpClose">×</button></div>
-            <div class="tip">点「添加」把组件放进顶部栏；用 ← → 调整卡片先后顺序。倒数日直接在「已放置」里选日期，过期后自动显示「已过去 N 天」。</div>
+            <div class="tip">按住卡片拖到顶部栏的灰色方格上松手，想放哪格就放哪格；也可以点「添加」自动找空位。倒数日在「已放置」里选日期。</div>
             <div class="wp-lib">${cards}</div>
             <div class="wp-sub">已放置</div>
             <div class="wp-placed">${rows}</div>
