@@ -44,6 +44,14 @@
                 overflow: visible;
                 box-shadow: inset 0 1px 0 rgba(255,255,255,1), 0 26px 64px rgba(15,20,40,.24), 0 6px 18px rgba(15,20,40,.10);
             }
+            #${BAR_ID}:hover .pcb-brand, html.pickcat-bar-hover #${BAR_ID} .pcb-brand,
+            #${BAR_ID}:hover .pcb-nav, html.pickcat-bar-hover #${BAR_ID} .pcb-nav,
+            #${BAR_ID}:hover .pcb-actions, html.pickcat-bar-hover #${BAR_ID} .pcb-actions {
+                margin-top: 28px;
+            }
+            #${BAR_ID}:hover .pcb-sep, html.pickcat-bar-hover #${BAR_ID} .pcb-sep {
+                margin-top: 33px;
+            }
             html.dark #${BAR_ID} {
                 background:
                     linear-gradient(160deg, rgba(24,28,40,.92), rgba(16,20,30,.66)) padding-box,
@@ -60,7 +68,7 @@
                 box-sizing: border-box;
                 min-width: 0;
             }
-            #${BAR_ID} .pcb-brand { flex: 0 0 auto; height: 44px; display: flex; align-items: center; }
+            #${BAR_ID} .pcb-brand { flex: 0 0 auto; height: 44px; display: flex; align-items: center; transition: margin-top .42s cubic-bezier(.2,.8,.2,1); }
             #${BAR_ID} .pcb-brand > a[aria-label="PICKCAT 首页"] {
                 width: auto !important; min-width: 0 !important; max-width: 132px !important;
                 height: 40px !important; padding: 0 !important; margin: 0 !important;
@@ -73,10 +81,10 @@
             }
             #${BAR_ID} .pcb-sep {
                 flex: none; width: 1px; height: 34px; margin: 5px 2px 0;
-                background: rgba(15,20,40,.10);
+                background: rgba(15,20,40,.10); transition: margin-top .42s cubic-bezier(.2,.8,.2,1);
             }
             html.dark #${BAR_ID} .pcb-sep { background: rgba(255,255,255,.14); }
-            #${BAR_ID} .pcb-nav { flex: 0 0 auto; height: 44px; display: flex; align-items: center; }
+            #${BAR_ID} .pcb-nav { flex: 0 0 auto; height: 44px; display: flex; align-items: center; transition: margin-top .42s cubic-bezier(.2,.8,.2,1); }
             #${BAR_ID} .pcb-nav > nav {
                 display: flex !important; flex-direction: row !important;
                 align-items: center !important; gap: 4px !important;
@@ -90,13 +98,14 @@
             #${BAR_ID} .pcb-nav > nav > a:hover { background: rgba(15,20,40,.06) !important; }
             html.dark #${BAR_ID} .pcb-nav > nav > a:hover { background: rgba(255,255,255,.10) !important; }
             #${BAR_ID} .pcb-widgets {
-                flex: 0 1 auto; min-width: 0; max-width: 440px;
-                height: 96px; display: flex; align-items: flex-start; margin: 0 2px;
+                flex: 1 1 auto; min-width: 0; max-width: none;
+                height: 96px; display: flex; align-items: flex-start; margin: 0 6px;
             }
-            #${BAR_ID} .pcb-widgets > div { width: 100%; }
+            #${BAR_ID} .pcb-widgets > div { width: 100%; align-self: flex-start; }
             #${BAR_ID} .pcb-actions {
                 flex: 0 0 auto; min-width: 0; margin-left: auto;
                 height: 44px; display: flex; align-items: center; gap: 8px;
+                transition: margin-top .42s cubic-bezier(.2,.8,.2,1);
             }
             #${BAR_ID} .pcb-actions > * { flex: none !important; }
             #${BAR_ID} .pcb-actions > form[role="search"] {
