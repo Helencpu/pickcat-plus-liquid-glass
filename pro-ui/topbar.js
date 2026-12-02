@@ -86,7 +86,7 @@
             html.dark #${BAR_ID} .pcb-nav > nav > a:hover { background: rgba(255,255,255,.10) !important; }
             #${BAR_ID} .pcb-widgets {
                 flex: 1 1 auto; min-width: 0; max-width: none;
-                height: 96px; display: flex; align-items: flex-start; margin: 0 6px;
+                height: 44px; display: flex; align-items: flex-start; margin: 0 6px;
             }
             #${BAR_ID} .pcb-widgets > div { width: 100%; align-self: flex-start; }
             #${BAR_ID} .pcb-actions {
