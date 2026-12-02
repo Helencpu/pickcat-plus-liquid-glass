@@ -23,12 +23,12 @@
                 top: 10px;
                 left: 50%;
                 transform: translateX(-50%);
-                width: min(1280px, calc(100vw - 20px));
+                width: min(1480px, calc(100vw - 20px));
                 height: 64px;
-                z-index: 1200;
+                z-index: 45;
                 border-radius: 22px;
                 box-sizing: border-box;
-                overflow: hidden;
+                overflow: visible;
                 background:
                     linear-gradient(165deg, rgba(255,255,255,.92), rgba(255,255,255,.60)) padding-box,
                     linear-gradient(165deg, rgba(255,255,255,.98), rgba(190,205,255,.45) 55%, rgba(255,214,214,.55)) border-box;
@@ -37,20 +37,7 @@
                 -webkit-backdrop-filter: blur(30px) saturate(185%);
                 backdrop-filter: blur(30px) saturate(185%);
                 font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", sans-serif;
-                transition: height .42s cubic-bezier(.2,.8,.2,1), box-shadow .3s ease, background .3s ease;
-            }
-            #${BAR_ID}:hover, html.pickcat-bar-hover #${BAR_ID} {
-                height: 128px;
-                overflow: visible;
-                box-shadow: inset 0 1px 0 rgba(255,255,255,1), 0 26px 64px rgba(15,20,40,.24), 0 6px 18px rgba(15,20,40,.10);
-            }
-            #${BAR_ID}:hover .pcb-brand, html.pickcat-bar-hover #${BAR_ID} .pcb-brand,
-            #${BAR_ID}:hover .pcb-nav, html.pickcat-bar-hover #${BAR_ID} .pcb-nav,
-            #${BAR_ID}:hover .pcb-actions, html.pickcat-bar-hover #${BAR_ID} .pcb-actions {
-                margin-top: 28px;
-            }
-            #${BAR_ID}:hover .pcb-sep, html.pickcat-bar-hover #${BAR_ID} .pcb-sep {
-                margin-top: 33px;
+                transition: box-shadow .3s ease, background .3s ease;
             }
             html.dark #${BAR_ID} {
                 background:
@@ -185,14 +172,6 @@
             </div>
         `;
         document.body.appendChild(bar);
-        bar.addEventListener('mouseenter', () => {
-            document.documentElement.classList.add('pickcat-bar-hover');
-            window.dispatchEvent(new CustomEvent('pickcat-pro-bar-hover'));
-        });
-        bar.addEventListener('mouseleave', () => {
-            document.documentElement.classList.remove('pickcat-bar-hover');
-            window.dispatchEvent(new CustomEvent('pickcat-pro-bar-hover'));
-        });
         return bar;
     }
 
@@ -259,7 +238,7 @@
     function teardown() {
         const bar = document.getElementById(BAR_ID);
         if (!bar) {
-            document.documentElement.classList.remove('pickcat-pro-bar-on', 'pickcat-bar-hover');
+            document.documentElement.classList.remove('pickcat-pro-bar-on');
             return;
         }
         const header = getHeader();
@@ -279,7 +258,7 @@
             }
         }
         bar.remove();
-        document.documentElement.classList.remove('pickcat-pro-bar-on', 'pickcat-bar-hover');
+        document.documentElement.classList.remove('pickcat-pro-bar-on');
         currentHeader = null;
         try { if (typeof window.renderWidgetDock === 'function') window.renderWidgetDock(); } catch (e) { /* ignore */ }
     }
