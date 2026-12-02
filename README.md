@@ -1,6 +1,6 @@
 # 🐾 pickcat plus PRO
 
-![Version](https://img.shields.io/badge/Version-v1.4.0-blue.svg)
+![Version](https://img.shields.io/badge/Version-v1.4.1-blue.svg)
 ![Manifest](https://img.shields.io/badge/Manifest-V3-purple.svg)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
 ![Build](https://img.shields.io/badge/build-none-lightgrey.svg)
@@ -173,6 +173,12 @@ v2.1.0 改了目录结构（新增 `sandbox.html` / `sandbox.js` / `workshop/`�
 ---
 
 ## 📝 更新日志
+
+### v1.4.1
+
+- 🐛 **修复顶部栏小组件被裁切**：小组件容器改为顶部对齐，收起时卡片不再因为垂直居中而下沉，完整落在 64px 横条内。
+- ↔️ **卡片横向拉满**：天气、倒数日、木鱼按剩余宽度自动伸展，占满横条中部，不再挤在左侧一小块。
+- 🎯 **悬浮展开时左侧对齐**：横条下拉到 128px 后，Logo、导航和右侧操作整体轻微下移到横条中轴，和展开的卡片对齐。
 
 ### v1.4.0
 

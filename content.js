@@ -1943,10 +1943,10 @@ function renderWidgetDock() {
         host.style.top = 'auto';
         host.style.left = 'auto';
         host.style.transform = 'none';
-        host.style.width = 'auto';
-        host.style.maxWidth = '430px';
+        host.style.width = '100%';
+        host.style.maxWidth = 'none';
         host.style.margin = '0';
-        host.style.alignSelf = 'center';
+        host.style.alignSelf = 'flex-start';
         host.style.zIndex = 'auto';
         host.style.pointerEvents = 'auto';
     } else {
@@ -2008,7 +2008,7 @@ function renderWidgetDock() {
         <style>
             :host { display: block; align-self: center; position: relative; pointer-events: none; }
             .dock { display: grid; gap: ${gap}px; grid-template-columns: repeat(${widgetGrid.cols}, ${WIDGET_CELL}px); grid-auto-rows: ${WIDGET_CELL}px; min-height: ${WIDGET_ROWS * WIDGET_CELL + (WIDGET_ROWS - 1) * gap}px; }
-            .dock.bar-mode { display: flex; align-items: flex-start; gap: 8px; min-height: 0; }
+            .dock.bar-mode { display: flex; align-items: flex-start; gap: 8px; min-height: 0; width: 100%; }
             .w-card { pointer-events: auto; }
             .w-card {
                 display: flex; align-items: center; gap: 6px; padding: 0 8px; overflow: hidden; box-sizing: border-box;
@@ -2020,12 +2020,12 @@ function renderWidgetDock() {
                 box-shadow: inset 0 1px 0 ${dark ? 'rgba(255,255,255,.14)' : 'rgba(255,255,255,.85)'}, 0 4px 12px rgba(20,30,50,.08);
             }
             .bar-mode .w-card {
-                position: relative; flex: 0 0 auto; height: 44px; border-radius: 13px;
+                position: relative; flex: 1 1 0; min-width: 0; height: 44px; border-radius: 13px;
                 transition: height .38s cubic-bezier(.2,.8,.2,1), background .2s ease, box-shadow .2s ease;
             }
-            .bar-mode .w-weather { width: 164px; }
-            .bar-mode .w-countdown { width: 156px; }
-            .bar-mode .w-muyu { width: 92px; }
+            .bar-mode .w-weather { flex: 1.5 1 0; min-width: 142px; }
+            .bar-mode .w-countdown { flex: 1.35 1 0; min-width: 132px; }
+            .bar-mode .w-muyu { flex: .8 1 0; min-width: 82px; }
             :host(.expanded) .bar-mode .w-card { height: 96px; align-items: flex-start; padding-top: 9px; }
             :host(.expanded) .bar-mode .w-card { box-shadow: inset 0 1px 0 ${dark ? 'rgba(255,255,255,.18)' : 'rgba(255,255,255,.94)'}, 0 14px 28px rgba(20,30,50,.16); }
             .w-weather .ico { font-size: 15px; line-height: 1; }
@@ -4396,7 +4396,7 @@ function createSettingsPanel() {
                         </div>
                         <div class="section-title" style="margin-top:14px;">现有版本</div>
                         <div class="row-card" style="flex-direction: column; align-items: flex-start; gap: 12px;">
-                            <h3 style="margin:0; color:var(--text-main);">pickcat plus PRO V1.4.0</h3>
+                            <h3 style="margin:0; color:var(--text-main);">pickcat plus PRO V1.4.1</h3>
                             <p style="margin:0; font-size:13px; color:var(--text-muted); line-height:1.6;">
                                 基于社区版定制的个人增强版：液态玻璃主题、苹果式动效，<br>
                                 支持站点 Logo 替换与自定义背景。由 Helencpu 独立维护。
