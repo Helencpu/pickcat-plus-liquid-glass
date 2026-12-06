@@ -1,6 +1,6 @@
 # 🐾 pickcat PRO
 
-![Version](https://img.shields.io/badge/Version-v1.3.2-blue.svg)
+![Version](https://img.shields.io/badge/Version-v1.3.3-blue.svg)
 ![Manifest](https://img.shields.io/badge/Manifest-V3-purple.svg)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
 ![Build](https://img.shields.io/badge/build-none-lightgrey.svg)
@@ -173,6 +173,12 @@ v2.1.0 改了目录结构（新增 `sandbox.html` / `sandbox.js` / `workshop/`�
 ---
 
 ## 📝 更新日志
+
+### v1.3.3
+
+- 📌 **关键词占比按钮挪到搜索词右侧**：不再挂在搜索框里随悬浮收起而消失，改为显示在搜索结果标题（搜的那个词）右边，点开仍是那张构成饼图与全站占比小窗。
+- 🔄 **新增「自动检测更新」**：关于页可开启自动检测，读取社区更新帖正文里的版本号并与当前版本比较；发现新版本会在卡片里提示并弹一次消息，可一键从 GitHub 下载最新包，也能在卡片里随时关掉自动检测。
+- 🏷 版本号 1.3.3。
 
 ### v1.3.2
 

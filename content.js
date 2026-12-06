@@ -3819,6 +3819,38 @@ function pcStorageSet(obj) {
     });
 }
 
+const PC_UPDATE_TOPIC_ID = '01a114db-5507-7fb6-8fba-471fc74646d0';
+const PC_UPDATE_ZIP = 'https://github.com/Helencpu/pickcat-plus-liquid-glass/archive/refs/heads/main.zip';
+
+function pcCmpVer(a, b) {
+    const x = String(a || '').split('.').map(function (n) { return parseInt(n, 10) || 0; });
+    const y = String(b || '').split('.').map(function (n) { return parseInt(n, 10) || 0; });
+    for (let i = 0; i < Math.max(x.length, y.length); i++) {
+        const d = (x[i] || 0) - (y[i] || 0);
+        if (d) return d > 0 ? 1 : -1;
+    }
+    return 0;
+}
+
+async function pcFetchLatestVersion() {
+    const r = await fetch('/api/v1/topics/' + PC_UPDATE_TOPIC_ID, {
+        credentials: 'same-origin',
+        headers: { accept: 'application/json' },
+        cache: 'no-store'
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    const fp = j.firstPost || {};
+    const text = String(fp.plainText || '') + '\n' + String(fp.cookedHtml || '');
+    const m = text.match(/版\s*本[^0-9]{0,16}(\d+(?:\.\d+)+)/i) || text.match(/\bv\s*(\d+(?:\.\d+)+)/i);
+    return {
+        version: m ? m[1] : '',
+        title: j.title || '',
+        text: String(fp.plainText || ''),
+        topicId: PC_UPDATE_TOPIC_ID
+    };
+}
+
 async function pcSaveMonthly(sum) {
     const store = await pcStorageGet([SUMMARY_KEY]);
     const list = Array.isArray(store[SUMMARY_KEY]) ? store[SUMMARY_KEY] : [];
@@ -5268,7 +5300,7 @@ function createSettingsPanel() {
                         </div>
                         <div class="section-title" style="margin-top:14px;">现有版本</div>
                         <div class="row-card" style="flex-direction: column; align-items: flex-start; gap: 12px;">
-                            <h3 style="margin:0; color:var(--text-main);">pickcat PRO V1.3.2</h3>
+                            <h3 style="margin:0; color:var(--text-main);">pickcat PRO V1.3.3</h3>
                             <p style="margin:0; font-size:13px; color:var(--text-muted); line-height:1.6;">
                                 基于社区版定制的个人增强版：液态玻璃主题、苹果式动效，<br>
                                 支持站点 Logo 替换与自定义背景。由 Helencpu 独立维护。
@@ -5277,6 +5309,25 @@ function createSettingsPanel() {
                                 <a href="https://github.com/Helencpu/pickcat-plus-liquid-glass" target="_blank" rel="noopener" style="color:var(--primary); font-size:13px; text-decoration:none;">👉 访问 GitHub 仓库</a>
                                 <a href="https://pickcat.dao3.fun/profile/01a11126-ecda-7e6a-a069-0e077f82f8f5" target="_blank" rel="noopener" style="color:var(--primary); font-size:13px; text-decoration:none;">🐾 我的 PICKCAT 主页</a>
                             </div>
+                        </div>
+                        <div class="section-title" style="margin-top:14px;">更新检测</div>
+                        <div class="row-card" style="flex-direction: column; align-items: stretch; gap: 10px;">
+                            <div style="display:flex; align-items:center; gap:10px;">
+                                <div class="row-info" style="flex:1; min-width:0;">
+                                    <div class="row-title">自动检测更新</div>
+                                    <div class="row-desc">读取社区更新帖里的版本号，和当前版本比较（每 6 小时最多一次）</div>
+                                </div>
+                                <label class="toggle-switch">
+                                    <input type="checkbox" id="updateAutoToggle">
+                                    <span class="toggle-slider"></span>
+                                </label>
+                            </div>
+                            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                                <button id="updateCheckBtn" class="btn-secondary" style="flex:none;">立即检测</button>
+                                <button id="updateDownloadBtn" class="btn-secondary" style="display:none; flex:none;">一键下载</button>
+                                <span id="updateStatus" class="row-desc" style="flex:1; min-width:120px;">尚未检测</span>
+                            </div>
+                            <a href="https://pickcat.dao3.fun/forum/post/01a114db-5507-7fb6-8fba-471fc74646d0" target="_blank" rel="noopener" style="font-size:12px; color:var(--primary); text-decoration:none;">查看更新帖 →</a>
                         </div>
                         <div style="margin-top:16px; width:100%; display:flex; gap:8px;">
                             <button id="resetAllBtn" style="flex:1; padding:10px; background:#ef4444; color:white; border:none; border-radius:8px; cursor:pointer; font:inherit;">🔄 重置所有设置</button>
@@ -6124,6 +6175,71 @@ function createSettingsPanel() {
     categoryListToggle.addEventListener('change', (e) => saveState('pickcatCategoryList', e.target.checked, true));
     creationGridToggle.addEventListener('change', (e) => saveState('pickcatCreationGrid', e.target.checked, true));
     if (widgetSettingsBtn) widgetSettingsBtn.addEventListener('click', () => openWidgetSettings());
+
+    // ===== 更新检测 =====
+    const updateAutoToggle = shadow.getElementById('updateAutoToggle');
+    const updateCheckBtn = shadow.getElementById('updateCheckBtn');
+    const updateDownloadBtn = shadow.getElementById('updateDownloadBtn');
+    const updateStatusEl = shadow.getElementById('updateStatus');
+    const UPDATE_AUTO_KEY = 'pickcatUpdateAuto';
+    const UPDATE_INFO_KEY = 'pickcatUpdateInfo';
+    let CUR_VER = '1.3.3';
+    try { CUR_VER = chrome.runtime.getManifest().version || CUR_VER; } catch (e) { /* ignore */ }
+
+    function updateSay(text, tone) {
+        if (!updateStatusEl) return;
+        updateStatusEl.textContent = text;
+        updateStatusEl.style.color = tone === 'bad' ? '#d7263d' : (tone === 'ok' ? 'var(--accent)' : '');
+    }
+
+    async function runUpdateCheck(manual) {
+        if (!updateCheckBtn) return;
+        updateCheckBtn.disabled = true;
+        updateSay('正在读取更新帖…');
+        try {
+            const info = await pcFetchLatestVersion();
+            if (!info.version) {
+                updateSay('更新帖里没找到版本号', 'bad');
+                return;
+            }
+            const diff = pcCmpVer(info.version, CUR_VER);
+            try { chrome.storage.local.set({ [UPDATE_INFO_KEY]: { latest: info.version, at: Date.now() } }); } catch (e) { }
+            if (diff > 0) {
+                updateSay('发现新版本 v' + info.version + '（当前 v' + CUR_VER + '）', 'bad');
+                if (updateDownloadBtn) updateDownloadBtn.style.display = 'inline-block';
+                if (manual) showToast('pickcat PRO 有新版本 v' + info.version + '，可在「关于」里一键下载');
+            } else {
+                updateSay('已是最新 v' + CUR_VER + '（' + new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) + ' 检测）', 'ok');
+                if (updateDownloadBtn) updateDownloadBtn.style.display = 'none';
+            }
+        } catch (e) {
+            updateSay('检测失败：' + ((e && e.message) || e), 'bad');
+        } finally {
+            updateCheckBtn.disabled = false;
+        }
+    }
+
+    if (updateCheckBtn) updateCheckBtn.addEventListener('click', () => runUpdateCheck(true));
+    if (updateDownloadBtn) updateDownloadBtn.addEventListener('click', () => window.open(PC_UPDATE_ZIP, '_blank'));
+    if (updateAutoToggle) {
+        updateAutoToggle.addEventListener('change', () => {
+            try { chrome.storage.local.set({ [UPDATE_AUTO_KEY]: updateAutoToggle.checked }); } catch (e) { }
+        });
+    }
+    try {
+        chrome.storage.local.get([UPDATE_AUTO_KEY, UPDATE_INFO_KEY], (res) => {
+            const auto = res[UPDATE_AUTO_KEY] !== false;
+            if (updateAutoToggle) updateAutoToggle.checked = auto;
+            const info = res[UPDATE_INFO_KEY];
+            if (info && info.latest && pcCmpVer(info.latest, CUR_VER) > 0) {
+                updateSay('发现新版本 v' + info.latest + '（当前 v' + CUR_VER + '）', 'bad');
+                if (updateDownloadBtn) updateDownloadBtn.style.display = 'inline-block';
+            }
+            const stale = !info || Date.now() - (info.at || 0) > 6 * 60 * 60 * 1000;
+            if (auto && stale) runUpdateCheck(false);
+        });
+    } catch (e) { /* ignore */ }
+
 
     
     suffixEnableToggle.addEventListener('change', (e) => {
@@ -8626,9 +8742,9 @@ const Workshop = (function () {
     }
 
     function buildButton() {
-        btnHost = document.createElement('div');
+        btnHost = document.createElement('span');
         btnHost.id = 'pickcat-search-stat';
-        btnHost.style.cssText = 'position:absolute;right:8px;top:50%;transform:translateY(-50%);z-index:30;display:none;';
+        btnHost.style.cssText = 'display:none;margin-left:10px;align-self:center;line-height:0;';
         btnRoot = btnHost.attachShadow({ mode: 'open' });
         btnRoot.innerHTML = ''
             + '<style>'
@@ -8745,20 +8861,42 @@ const Workshop = (function () {
         return hit.length ? hit[0].el : null;
     }
 
+    function findKeywordHeading(q) {
+        if (!q) return null;
+        let list = Array.prototype.slice.call(document.querySelectorAll('h1,h2,h3,h4'));
+        if (!list.length) {
+            list = Array.prototype.slice.call(document.querySelectorAll('[class*="title"],[class*="heading"]')).slice(0, 200);
+        }
+        const cand = list.filter(function (el) {
+            if (el.offsetParent === null) return false;
+            if (el.querySelector('h1,h2,h3,h4')) return false;
+            const t = (el.textContent || '').trim();
+            if (!t || t.length > q.length + 12) return false;
+            if (t === q) return true;
+            return t.indexOf(q) >= 0 && t.replace(q, '').replace(/[「」“”"'：:·\s]|搜索|结果|关键词/g, '') === '';
+        });
+        const scored = cand.map(function (el) {
+            let s = 0;
+            if (/^h[1-4]$/i.test(el.tagName)) s += 10;
+            if (/搜索|结果/.test(el.textContent)) s += 4;
+            if (el.textContent.trim() === q) s += 6;
+            return { el: el, s: s };
+        }).sort(function (a, b) { return b.s - a.s; });
+        return scored.length ? scored[0].el : null;
+    }
+
     function mountButton() {
-        if (!inputEl) return;
-        const parent = inputEl.parentElement;
-        if (!parent) { if (btnHost) btnHost.style.display = 'none'; return; }
         if (!btnHost) buildButton();
-        if (btnHost.parentElement !== parent) {
-            if (getComputedStyle(parent).position === 'static') parent.style.position = 'relative';
-            parent.appendChild(btnHost);
+        const q = currentKeyword();
+        const head = findKeywordHeading(q);
+        if (!head) {
+            btnHost.style.display = 'none';
+            return;
         }
-        const r = inputEl.getBoundingClientRect();
-        if (r.width >= 60 && r.height >= 16) {
-            lastRect = { right: r.right, top: r.top, bottom: r.bottom, height: r.height };
-        }
-        btnHost.style.display = (open || currentKeyword()) ? 'flex' : 'none';
+        if (btnHost.parentElement !== head) head.appendChild(btnHost);
+        const r = head.getBoundingClientRect();
+        if (r.width) lastRect = { right: r.right, top: r.top, bottom: r.bottom, height: r.height };
+        btnHost.style.display = 'inline-flex';
     }
 
     function cleanup() {
@@ -8777,8 +8915,8 @@ const Workshop = (function () {
             return;
         }
         const el = findInput();
-        if (!el) { if (btnHost) btnHost.style.display = 'none'; return; }
-        if (el !== inputEl) inputEl = el;
+        if (el) inputEl = el;
+        if (!currentKeyword()) { if (btnHost) btnHost.style.display = 'none'; return; }
         mountButton();
         if (open) placePop();
     }
