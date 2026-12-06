@@ -496,6 +496,11 @@
     }
 
     if (tag === 'p') {
+      // execCommand 历史遗留：<p><ul><li>…</li></ul></p>，直接按子块序列化，
+      // 否则列表会被当成行内内容，Markdown 里只剩纯文字、连 "- " 都不剩
+      if (node.children && Array.prototype.some.call(node.children, (c) => /^(UL|OL)$/i.test(c.tagName))) {
+        return childrenBlocks(node);
+      }
       const st = node.style || {};
       const align = (st.textAlign || node.getAttribute('align') || '').toLowerCase();
       // 行尾空格不能删：站点的 @{用户ID} 必须靠后面的空格才断得开
@@ -1379,8 +1384,19 @@
 .${NS}-editor pre code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;background:none;padding:0;}
 .${NS}-editor code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em;
   background:var(--pcr-canvas);padding:1px 5px;border-radius:4px;}
-.${NS}-editor ul,.${NS}-editor ol{margin:.45em 0;padding-left:1.6em;}
-.${NS}-editor li{margin:.2em 0;}
+/* 列表：站点 Tailwind preflight 会把 ol/ul 重置成 list-style:none，
+   只给 padding 会出现「有缩进没符号」的假列表，所以这里把标记与层级全部显式声明 */
+.${NS}-editor ul,.${NS}-editor ol{margin:.45em 0;padding-left:1.65em;}
+.${NS}-editor ul{list-style:disc outside;}
+.${NS}-editor ol{list-style:decimal outside;}
+.${NS}-editor ul ul{list-style:circle outside;}
+.${NS}-editor ul ul ul{list-style:square outside;}
+.${NS}-editor ol ol{list-style:lower-alpha outside;}
+.${NS}-editor ol ol ol{list-style:lower-roman outside;}
+.${NS}-editor li{display:list-item;margin:.2em 0;padding-left:.12em;}
+.${NS}-editor li::marker{color:var(--pcr-subtle);font-variant-numeric:tabular-nums;}
+.${NS}-editor li>p,.${NS}-editor li>div{margin:0;}
+.${NS}-editor li>ul,.${NS}-editor li>ol{margin:.15em 0 0;}
 .${NS}-editor img{max-width:100%;border-radius:var(--pcr-r-control);}
 /* 站点表情：比正文大 3 倍，不做成行内小图标 */
 .${NS}-editor img.${NS}-emoji{width:3em;height:3em;margin:0 .06em;border-radius:0;background:transparent;vertical-align:middle;}
@@ -1944,8 +1960,184 @@
     richToSource();
   }
 
-  /** 切换标题级别（再次点击同一级别则还原为正文） */
-  function toggleHeading(level) {
+  // ============================ 5.1.1 列表结构修复 ============================
+  /**
+   * execCommand 生成列表时有两个坑：
+   * 1) 会把 <ul>/<ol> 塞进 <p> 里（<p><ul><li>…</li></ul></p>），非法嵌套，
+   *    后续回车、粘贴、Markdown 转换都会错位；
+   * 2) 转换完成后光标跳到列表项开头，接着输入的字会跑到已有文字前面。
+   * 这里统一把结构拍平，并把光标放回原来的文字位置。
+   */
+
+  /** 当前光标在所在块级元素文本中的偏移量（拿不到返回 null） */
+  function caretOffsetInBlock() {
+    try {
+      const sel = window.getSelection();
+      if (!sel || !sel.rangeCount || !sel.anchorNode) return null;
+      let block = sel.anchorNode.nodeType === 3 ? sel.anchorNode.parentNode : sel.anchorNode;
+      while (block && block !== editor && !/^(P|DIV|LI|H[1-6]|BLOCKQUOTE|PRE|TD|TH)$/.test(block.tagName)) {
+        block = block.parentNode;
+      }
+      if (!block || block === editor) return null;
+      const r = document.createRange();
+      r.selectNodeContents(block);
+      r.setEnd(sel.anchorNode, sel.anchorOffset);
+      return r.toString().length;
+    } catch (e) { return null; }
+  }
+
+  /** 把光标放到 block 内第 off 个字符处，越界则落到末尾 */
+  function setCaretOffset(block, off) {
+    if (!block) return;
+    try {
+      const target = document.createRange();
+      const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT, null);
+      let acc = 0;
+      let node = null;
+      let placed = false;
+      let last = null;
+      while ((node = walker.nextNode())) {
+        const len = node.nodeValue.length;
+        if (!placed && acc + len >= off) {
+          target.setStart(node, Math.max(0, Math.min(len, off - acc)));
+          target.collapse(true);
+          placed = true;
+          break;
+        }
+        acc += len;
+        last = node;
+      }
+      if (!placed) {
+        target.selectNodeContents(block);
+        target.collapse(false);
+        last = null;
+      }
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(target);
+    } catch (e) { /* noop */ }
+  }
+
+  /** 把被 <p>/<div> 包住的列表提到外层，前后残留的文字各自成段 */
+  function hoistWrappedLists(rootEl) {
+    rootEl.querySelectorAll('p>ul,p>ol,div>ul,div>ol').forEach((list) => {
+      const holder = list.parentElement;
+      if (!holder || holder === editor) return;
+      // 万一 holder 里还有嵌套列表，交给下一轮处理
+      const before = document.createElement('p');
+      const after = document.createElement('p');
+      let seen = false;
+      Array.from(holder.childNodes).forEach((n) => {
+        if (n === list) { seen = true; return; }
+        const text = (n.nodeType === 3 ? n.nodeValue : n.textContent) || '';
+        if (!text.trim()) return;
+        (seen ? after : before).appendChild(n);
+      });
+      const frag = document.createDocumentFragment();
+      if (before.childNodes.length) frag.appendChild(before);
+      frag.appendChild(list);
+      if (after.childNodes.length) frag.appendChild(after);
+      holder.replaceWith(frag);
+    });
+  }
+
+  /** 列表里混进来的非 li 子节点包成 li；li 里的 <p>/<div> 拍平成行内内容 */
+  function flattenListChildren(rootEl) {
+    rootEl.querySelectorAll('ul,ol').forEach((list) => {
+      // 去掉 execCommand 可能顺手写下的 list-style 内联样式
+      if (list.style && list.style.listStyleType) list.style.listStyleType = '';
+      if (list.style && list.style.listStyle) list.style.listStyle = '';
+      // 连续的非 li 节点合并成一个 li，避免一段文字被拆成多项
+      let run = null;
+      Array.from(list.childNodes).forEach((n) => {
+        if (n.nodeType === 1 && /^(LI|UL|OL)$/i.test(n.tagName)) { run = null; return; }
+        const text = (n.nodeType === 3 ? n.nodeValue : n.textContent) || '';
+        if (!text.trim()) { n.remove(); return; }
+        if (!run) {
+          run = document.createElement('li');
+          list.insertBefore(run, n);
+        }
+        run.appendChild(n);
+      });
+      Array.from(list.children).forEach((li) => {
+        if (li.tagName.toLowerCase() !== 'li') return;
+        Array.from(li.children).forEach((child) => {
+          const t = child.tagName.toLowerCase();
+          if (t !== 'p' && t !== 'div') return;
+          if (child.querySelector('ul,ol')) return; // 内含子列表，保持原样
+          const frag = document.createDocumentFragment();
+          Array.from(child.childNodes).forEach((c, i) => {
+            if (i && c.nodeType === 1) frag.appendChild(document.createElement('br'));
+            frag.appendChild(c);
+          });
+          child.replaceWith(frag);
+        });
+      });
+    });
+  }
+
+  /** 取消列表后 execCommand 会把文字直接丢在根节点，这里补回段落包裹 */
+  function wrapStrayInline() {
+    const BLOCK = /^(P|DIV|H[1-6]|UL|OL|LI|BLOCKQUOTE|PRE|TABLE|HR|FIGURE)$/;
+    let run = null;
+    Array.from(editor.childNodes).forEach((n) => {
+      const isBlock = n.nodeType === 1 && BLOCK.test(n.tagName);
+      if (isBlock) { run = null; return; }
+      if (n.nodeType === 3 && !n.nodeValue.trim() && !run) { n.remove(); return; }
+      if (!run) {
+        run = document.createElement('p');
+        editor.insertBefore(run, n);
+      }
+      run.appendChild(n);
+    });
+  }
+
+  /** 列表结构修复入口：拍平非法嵌套，尽量把光标放回原来的文字位置 */
+  function fixListDom(preOffset) {
+    if (!editor) return;
+    // 先补段落：取消列表后根节点会只剩裸文字，此时已经没有 ul/ol 可查
+    wrapStrayInline();
+    if (!editor.querySelector('ul,ol')) return;
+    hoistWrappedLists(editor);
+    flattenListChildren(editor);
+    // 浏览器解析 <p><ul> 时会残留空段落，紧邻列表的空段直接清掉，避免多出空行
+    editor.querySelectorAll('ul,ol').forEach((list) => {
+      [list.previousElementSibling, list.nextElementSibling].forEach((el) => {
+        if (el && /^(P|DIV)$/i.test(el.tagName) && !el.textContent.trim() && !el.querySelector('img,br')) el.remove();
+      });
+    });
+    // 光标落点：优先回到当前所在 li 的原偏移，其次放到最后一个 li 末尾
+    const sel = window.getSelection();
+    let li = null;
+    try {
+      const anchor = sel && sel.anchorNode;
+      const el = anchor && (anchor.nodeType === 1 ? anchor : anchor.parentNode);
+      li = el && el.closest ? el.closest('li') : null;
+    } catch (e) { /* noop */ }
+    if (!li || !editor.contains(li)) {
+      const all = editor.querySelectorAll('li');
+      li = all.length ? all[all.length - 1] : null;
+      preOffset = null;
+    }
+    if (li && preOffset != null) setCaretOffset(li, preOffset);
+    else if (li) setCaretOffset(li, li.textContent.length);
+  }
+
+  /** 列表按钮：统一走结构修复，避免 <p><ul> 与光标错位 */
+  function toggleList(ordered) {
+    if (!editor) return;
+    editor.focus();
+    const preOffset = caretOffsetInBlock();
+    try {
+      document.execCommand('styleWithCSS', false, true);
+      document.execCommand(ordered ? 'insertOrderedList' : 'insertUnorderedList', false, null);
+    } catch (e) { /* 忽略浏览器差异 */ }
+    fixListDom(preOffset);
+    refreshToolbarState();
+    richToSource();
+  }
+
+  /** 切换标题级别（再次点击同一级别则还原为正文） */  function toggleHeading(level) {
     editor.focus();
     const cur = currentBlockTag();
     const target = cur === 'h' + level ? 'P' : 'H' + level;
@@ -3013,8 +3205,8 @@
       { id: 'h2', group: 'heading', abbr: 'h2', label: '二级标题', keywords: 'h2 title biaoti 标题', icon: ICONS.text('H2'), run: () => setHeading(2) },
       { id: 'h3', group: 'heading', abbr: 'h3', label: '三级标题', keywords: 'h3 title biaoti 标题', icon: ICONS.text('H3'), run: () => setHeading(3) },
       { id: 'h4', group: 'heading', abbr: 'h4', label: '四级标题', keywords: 'h4 title biaoti 标题', icon: ICONS.text('H4'), run: () => setHeading(4) },
-      { id: 'ul', group: 'list', abbr: 'ul', label: '无序列表', keywords: 'ul bullet list 列表', icon: ICONS.ul, run: () => exec('insertUnorderedList') },
-      { id: 'ol', group: 'list', abbr: 'ol', label: '有序列表', keywords: 'ol number list 列表', icon: ICONS.ol, run: () => exec('insertOrderedList') },
+      { id: 'ul', group: 'list', abbr: 'ul', label: '无序列表', keywords: 'ul bullet list 列表', icon: ICONS.ul, run: () => toggleList(false) },
+      { id: 'ol', group: 'list', abbr: 'ol', label: '有序列表', keywords: 'ol number list 列表', icon: ICONS.ol, run: () => toggleList(true) },
       { id: 'task', group: 'list', abbr: 'todo', label: '任务列表', keywords: 'task todo check 待办 任务', icon: ICONS.ul, run: () => insertTaskList() },
       { id: 'quote', group: 'code', abbr: 'quote', label: '引用块', keywords: 'quote q yinyong 引用', icon: ICONS.quote, run: () => exec('formatBlock', 'blockquote') },
       { id: 'inlinecode', group: 'code', abbr: 'code', label: '行内代码', keywords: 'code inline 代码', icon: ICONS.code, run: () => insertInlineCode() },
@@ -4559,8 +4751,8 @@
 
     // —— 列表 ——
     group('列表');
-    add(makeBtn({ key: 'ul', html: I(SITE_LABELS.ul, ICONS.ul), tip: '无序列表', onClick: () => exec('insertUnorderedList') }));
-    add(makeBtn({ key: 'ol', html: I(SITE_LABELS.ol, ICONS.ol), tip: '有序列表', onClick: () => exec('insertOrderedList') }));
+    add(makeBtn({ key: 'ul', html: I(SITE_LABELS.ul, ICONS.ul), tip: '无序列表', onClick: () => toggleList(false) }));
+    add(makeBtn({ key: 'ol', html: I(SITE_LABELS.ol, ICONS.ol), tip: '有序列表', onClick: () => toggleList(true) }));
     add(makeBtn({ key: 'task', html: I(SITE_LABELS.task, ICONS.ul), tip: '任务列表', onClick: insertTaskList }));
 
     // —— 代码（引用 / 行内代码 / 代码块）——
@@ -4742,6 +4934,7 @@
         // 净化后若为空，退化为纯文本，保证不丢内容
         if (!clean || !clean.replace(/<[^>]*>/g, '').trim()) clean = textToHtml(text);
         insertHtml(clean);
+        fixListDom(caretOffsetInBlock());
         richToSource();
       } catch (err) {
         // 任何异常都不阻断输入：退化为纯文本插入
