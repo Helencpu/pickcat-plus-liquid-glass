@@ -1,0 +1,33 @@
+{
+  "id": "font-cn-basic",
+  "type": "font",
+  "name": "中文办公字体包",
+  "version": "1.0.0",
+  "author": "Helencpu",
+  "fonts": [
+    {
+      "id": "kai",
+      "name": "楷体",
+      "stack": "KaiTi, \"楷体\", STKaiti, \"华文楷体\", \"Kaiti SC\", serif",
+      "sample": "永和九年，岁在癸丑"
+    },
+    {
+      "id": "fangsong",
+      "name": "仿宋",
+      "stack": "FangSong, \"仿宋\", STFangsong, \"华文仿宋\", \"Songti SC\", serif",
+      "sample": "春风又绿江南岸"
+    },
+    {
+      "id": "dengxian",
+      "name": "等线",
+      "stack": "\"DengXian\", \"等线\", \"Microsoft YaHei\", \"微软雅黑\", sans-serif",
+      "sample": "干净的现代无衬线"
+    },
+    {
+      "id": "youyuan",
+      "name": "幼圆",
+      "stack": "YouYuan, \"幼圆\", \"Microsoft YaHei\", \"微软雅黑\", sans-serif",
+      "sample": "圆圆的字更可爱一点"
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "updated": "2026-12-06",
+  "packs": [
+    {
+      "id": "font-cn-basic",
+      "type": "font",
+      "name": "中文办公字体包",
+      "version": "1.0.0",
+      "size": "约 8 KB",
+      "desc": "楷体 / 仿宋 / 等线 / 幼圆，调用系统自带的字体，装完立刻能选，不占空间。",
+      "file": "font-cn-basic.json"
+    },
+    {
+      "id": "font-lxgw",
+      "type": "font",
+      "name": "霞鹜文楷",
+      "version": "1.0.0",
+      "size": "按需加载",
+      "desc": "开源中文楷体字库，网页字体分片加载并缓存，第一次套用会稍微慢一点。",
+      "file": "font-lxgw.json"
+    },
+    {
+      "id": "font-code",
+      "type": "font",
+      "name": "等宽编程字体包",
+      "version": "1.0.0",
+      "size": "约 120 KB",
+      "desc": "JetBrains Mono 与 Consolas，代码、数字和英文更整齐，看帖子里的代码更舒服。",
+      "file": "font-code.json"
+    }
+  ]
+}

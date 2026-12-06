@@ -1,0 +1,25 @@
+{
+  "id": "font-lxgw",
+  "type": "font",
+  "name": "霞鹜文楷",
+  "version": "1.0.0",
+  "author": "Helencpu",
+  "webcss": [
+    "https://fastly.jsdelivr.net/npm/lxgw-wenkai-webfont@1.7.0/lxgwwenkai-regular.css",
+    "https://gcore.jsdelivr.net/npm/lxgw-wenkai-webfont@1.7.0/lxgwwenkai-regular.css"
+  ],
+  "fonts": [
+    {
+      "id": "wenkai",
+      "name": "霞鹜文楷",
+      "stack": "\"LXGW WenKai\", \"LXGW WenKai GB\", \"霞鹜文楷\", KaiTi, \"楷体\", serif",
+      "sample": "永和九年，岁在癸丑"
+    },
+    {
+      "id": "wenkai-mono",
+      "name": "霞鹜文楷 Mono",
+      "stack": "\"LXGW WenKai Mono\", \"霞鹜文楷 Mono\", KaiTi, monospace",
+      "sample": "mixed 中文与 code 等宽"
+    }
+  ]
+}

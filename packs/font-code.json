@@ -1,0 +1,25 @@
+{
+  "id": "font-code",
+  "type": "font",
+  "name": "等宽编程字体包",
+  "version": "1.0.0",
+  "author": "Helencpu",
+  "webcss": [
+    "https://fastly.jsdelivr.net/npm/@fontsource/jetbrains-mono@5/index.css",
+    "https://gcore.jsdelivr.net/npm/@fontsource/jetbrains-mono@5/index.css"
+  ],
+  "fonts": [
+    {
+      "id": "jbmono",
+      "name": "JetBrains Mono",
+      "stack": "\"JetBrains Mono\", Consolas, \"Cascadia Code\", \"SF Mono\", monospace",
+      "sample": "const a = b + c; // 0123"
+    },
+    {
+      "id": "consolas",
+      "name": "Consolas",
+      "stack": "Consolas, \"Cascadia Mono\", \"SF Mono\", Menlo, monospace",
+      "sample": "printf(\"%d\", 42);"
+    }
+  ]
+}
