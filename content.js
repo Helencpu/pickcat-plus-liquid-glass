@@ -1,4 +1,4 @@
-console.log('🚀 pickcat plus PRO 已启动');
+console.log('🚀 pickcat PRO 已启动');
 
 // ==========================================
 // 模块 0：核心数据配置与通信
@@ -1421,6 +1421,161 @@ function applyHideCat(hide) {
         if (style) style.remove();
     }
 }
+
+// ==========================================
+// 模块 1.5：自定义快捷键（填充内容 / 开关功能）
+// ==========================================
+const HOTKEYS_KEY = 'pickcatHotkeys';
+const HOTKEY_FUNCS = [
+    { id: 'glassSite', label: '全站磨砂玻璃', key: 'pickcatGlassSite', def: false },
+    { id: 'hideCat', label: '隐藏右下角大猫', key: 'pickcatHideCat', def: false },
+    { id: 'mask', label: '背景遮罩', key: 'pickcatMaskEnabled', def: false },
+    { id: 'postPopup', label: '发帖弹窗', key: 'pickcatPostPopup', def: true },
+    { id: 'bellPreview', label: '通知预览', key: 'pickcatBellPreview', def: false },
+    { id: 'logoOn', label: '站点 Logo 替换', key: 'pickcatLogoOn', def: true }
+];
+let customHotkeys = [];
+let lastEditable = null;
+
+function hotkeyComboFromEvent(e) {
+    const parts = [];
+    if (e.ctrlKey) parts.push('Ctrl');
+    if (e.altKey) parts.push('Alt');
+    if (e.shiftKey) parts.push('Shift');
+    if (e.metaKey) parts.push('Meta');
+    const code = e.code || '';
+    let key = '';
+    if (/^Key[A-Z]$/.test(code)) key = code.slice(3);
+    else if (/^Digit[0-9]$/.test(code)) key = code.slice(5);
+    else if (/^Numpad[0-9]$/.test(code)) key = code;
+    else if (/^F([1-9]|1[0-2])$/.test(code)) key = code;
+    else if (/^(Slash|Comma|Period|Semicolon|Quote|BracketLeft|BracketRight|Backslash|Backquote|Minus|Equal|Space|Enter|Tab|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Home|End|PageUp|PageDown|Insert|Delete|Backspace)$/.test(code)) key = code;
+    else {
+        key = e.key || '';
+        if (!key || key === 'Control' || key === 'Alt' || key === 'Shift' || key === 'Meta') return '';
+        if (key === ' ') key = 'Space';
+        else if (key.length === 1) key = key.toUpperCase();
+    }
+    parts.push(key);
+    return parts.join('+');
+}
+
+function hotkeyIsModifierOnly(e) {
+    return ['Control', 'Alt', 'Shift', 'Meta'].indexOf(e.key) >= 0;
+}
+
+function loadCustomHotkeys() {
+    try {
+        chrome.storage.local.get([HOTKEYS_KEY], (res) => {
+            const list = res && res[HOTKEYS_KEY];
+            customHotkeys = Array.isArray(list) ? list.filter((it) => it && it.combo) : [];
+        });
+    } catch (e) { customHotkeys = []; }
+}
+
+function hotkeyFindEditableTarget() {
+    const ae = document.activeElement;
+    if (ae && (ae.isContentEditable || ae.tagName === 'TEXTAREA' || (ae.tagName === 'INPUT' && /^(text|url|email|search)$/i.test(ae.type)))) {
+        return ae;
+    }
+    if (lastEditable && document.contains(lastEditable) && lastEditable.offsetParent !== null) return lastEditable;
+    const cand = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], input[type="text"]'))
+        .filter((el) => el.offsetHeight > 0 && el.offsetWidth > 0 && !el.disabled && !el.readOnly);
+    return cand.length ? cand[0] : null;
+}
+
+function hotkeyInsertText(text) {
+    const el = hotkeyFindEditableTarget();
+    if (!el) {
+        showToast('⚠️ 没找到可输入的位置，先点一下输入框再按快捷键');
+        return false;
+    }
+    el.focus();
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+        const pos = typeof el.selectionStart === 'number' ? el.selectionStart : el.value.length;
+        const end = typeof el.selectionEnd === 'number' ? el.selectionEnd : pos;
+        const next = el.value.slice(0, pos) + text + el.value.slice(end);
+        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, next);
+        el.selectionStart = el.selectionEnd = pos + text.length;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+    } else {
+        const sel = window.getSelection();
+        if (!sel || !sel.rangeCount) return false;
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        const node = document.createTextNode(text);
+        range.insertNode(node);
+        range.setStartAfter(node);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+    }
+    return true;
+}
+
+function hotkeyToggleFunc(fnId) {
+    const meta = HOTKEY_FUNCS.find((f) => f.id === fnId);
+    if (!meta) return false;
+    chrome.storage.local.get([meta.key], (res) => {
+        const cur = res[meta.key] === undefined ? meta.def : res[meta.key] === true;
+        const next = !cur;
+        chrome.storage.local.set({ [meta.key]: next }, () => {
+            try { loadAllConfigs(); } catch (e) { /* 配置尚未就绪时忽略 */ }
+            showToast((next ? '✅ 已开启：' : '⛔ 已关闭：') + meta.label);
+        });
+    });
+    return true;
+}
+
+function runCustomHotkey(rule) {
+    if (!rule) return;
+    if (rule.type === 'toggle') hotkeyToggleFunc(rule.fn);
+    else hotkeyInsertText(rule.text || '');
+}
+
+function hotkeyDeepTarget(e) {
+    if (typeof e.composedPath === 'function') {
+        const path = e.composedPath();
+        if (path && path.length) return path[0];
+    }
+    return e.target;
+}
+
+function hotkeyOnKeyDown(e) {
+    if (e.__pickcatHkHandled) return;
+    const deep = hotkeyDeepTarget(e);
+    if (deep && deep.classList && deep.classList.contains('hk-combo')) return;
+    if (!customHotkeys.length) return;
+    if (hotkeyIsModifierOnly(e)) return;
+    const combo = hotkeyComboFromEvent(e);
+    if (!combo) return;
+    const rule = customHotkeys.find((it) => it.combo === combo);
+    if (!rule) return;
+    e.__pickcatHkHandled = true;
+    e.preventDefault();
+    e.stopPropagation();
+    runCustomHotkey(rule);
+}
+window.addEventListener('keydown', hotkeyOnKeyDown, true);
+document.addEventListener('keydown', hotkeyOnKeyDown, true);
+window.addEventListener('keydown', hotkeyOnKeyDown, false);
+document.addEventListener('keydown', hotkeyOnKeyDown, false);
+
+document.addEventListener('focusin', (e) => {
+    const t = hotkeyDeepTarget(e);
+    if (t && (t.isContentEditable || t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && /^(text|url|email|search)$/i.test(t.type)))) {
+        lastEditable = t;
+    }
+}, true);
+
+try {
+    loadCustomHotkeys();
+    chrome.storage.onChanged.addListener((changes, area) => {
+        if (area === 'local' && changes[HOTKEYS_KEY]) loadCustomHotkeys();
+    });
+} catch (e) { /* ignore */ }
 
 // ==========================================
 // 模块 2：社区优化
@@ -3336,6 +3491,323 @@ async function pcBuildSummary(monthKey, opts) {
     };
 }
 
+function pcSummaryRange(sum) {
+    const month = String(sum.month || '');
+    const y = Number(month.split('-')[0]) || new Date().getFullYear();
+    const m = Number(month.split('-')[1]) || (new Date().getMonth() + 1);
+    const start = new Date(y, m - 1, 1);
+    const end = sum.partial ? new Date() : new Date(y, m, 0);
+    return { start: start, end: end };
+}
+
+function pcFmtDay(d) {
+    return d.getFullYear() + '.' + String(d.getMonth() + 1).padStart(2, '0') + '.' + String(d.getDate()).padStart(2, '0');
+}
+
+function pcSummaryRangeText(sum) {
+    const r = pcSummaryRange(sum);
+    return pcFmtDay(r.start) + ' — ' + pcFmtDay(r.end);
+}
+
+function pcSummaryTimeline(sum) {
+    const list = [];
+    (sum.calendar || []).forEach(function (d) {
+        const ev = [];
+        (d.posts || []).forEach(function (p) { ev.push('发帖《' + (p.title || '无标题') + '》' + (p.viewCount ? ' ' + p.viewCount + ' 浏览' : '')); });
+        if (d.replies) ev.push('回复 ' + d.replies + ' 条');
+        (d.levels || []).forEach(function (l) { ev.push('升级到 Lv' + l); });
+        (d.badges || []).forEach(function (b) { ev.push('获得「' + b + '」勋章'); });
+        if (ev.length) list.push({ date: d.date, text: ev.join(' · ') });
+    });
+    list.sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
+    return list;
+}
+
+function pcDrawSummaryCanvas(sum) {
+    const W = 900, PAD = 52, DPR = 2, MAXH = 3200;
+    const cv = document.createElement('canvas');
+    cv.width = W * DPR;
+    cv.height = MAXH * DPR;
+    const ctx = cv.getContext('2d');
+    ctx.scale(DPR, DPR);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, W, MAXH);
+    const FAMILY = '"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif';
+    const font = function (size, weight) { return (weight || 400) + ' ' + size + 'px ' + FAMILY; };
+    const RED = '#d7263d', INK = '#17181c', MUTED = '#8b8f99', LINE = '#efeff2', SUB = '#4a4d55';
+
+    function txt(str, x, y, size, weight, color) {
+        ctx.font = font(size, weight);
+        ctx.fillStyle = color;
+        ctx.textAlign = 'left';
+        ctx.fillText(String(str == null ? '' : str), x, y);
+    }
+    function txtR(str, x, y, size, weight, color) {
+        ctx.font = font(size, weight);
+        ctx.fillStyle = color;
+        ctx.textAlign = 'right';
+        ctx.fillText(String(str == null ? '' : str), x, y);
+        ctx.textAlign = 'left';
+    }
+    function wrap(str, maxW, size, weight) {
+        ctx.font = font(size, weight);
+        const chars = String(str == null ? '' : str).split('');
+        const lines = [];
+        let cur = '';
+        chars.forEach(function (ch) {
+            const next = cur + ch;
+            if (cur && ctx.measureText(next).width > maxW) { lines.push(cur); cur = ch; }
+            else cur = next;
+        });
+        if (cur) lines.push(cur);
+        return lines.length ? lines : [''];
+    }
+    function cut(str, maxW, size, weight) {
+        ctx.font = font(size, weight);
+        let s = String(str == null ? '' : str);
+        if (ctx.measureText(s).width <= maxW) return s;
+        while (s.length > 1 && ctx.measureText(s + '…').width > maxW) s = s.slice(0, -1);
+        return s + '…';
+    }
+    function rrect(x, y, w, h, r, fill, stroke) {
+        const rr = Math.min(r, w / 2, h / 2);
+        ctx.beginPath();
+        ctx.moveTo(x + rr, y);
+        ctx.arcTo(x + w, y, x + w, y + h, rr);
+        ctx.arcTo(x + w, y + h, x, y + h, rr);
+        ctx.arcTo(x, y + h, x, y, rr);
+        ctx.arcTo(x, y, x + w, y, rr);
+        ctx.closePath();
+        if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+        if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke(); }
+    }
+    function chips(items, yy, bg, fg, size, h) {
+        const maxW = W - PAD * 2;
+        let cx = PAD, cyy = yy;
+        h = h || 24;
+        items.forEach(function (t) {
+            ctx.font = font(size, 600);
+            const w = Math.min(maxW, ctx.measureText(t).width + 20);
+            if (cx > PAD && cx + w > PAD + maxW) { cx = PAD; cyy += h + 6; }
+            rrect(cx, cyy, w, h, h / 2, bg);
+            ctx.fillStyle = fg;
+            ctx.font = font(size, 600);
+            ctx.textBaseline = 'middle';
+            ctx.fillText(cut(t, w - 20, size, 600), cx + 10, cyy + h / 2 + 0.5);
+            ctx.textBaseline = 'alphabetic';
+            cx += w + 6;
+        });
+        return cyy + h;
+    }
+
+    const s = sum.stats || {};
+    const posts = sum.posts || {};
+    const contrib = sum.contributions || {};
+    const timeline = pcSummaryTimeline(sum);
+    const monthNum = String(sum.month || '').split('-')[1] || '';
+    const user = (sum.owner && sum.owner.username) ? '@' + sum.owner.username : '@匿名';
+
+    const HEAD_H = 366;
+    ctx.fillStyle = '#0d0d10';
+    ctx.fillRect(0, 0, W, HEAD_H);
+    ctx.fillStyle = RED;
+    ctx.fillRect(PAD, 44, 4, 14);
+    txt('PICKCAT · MONTHLY REPORT', PAD + 12, 56, 11.5, 600, '#b9bcc4');
+    txt('月度总结', PAD, 138, 68, 800, '#ffffff');
+    ctx.globalAlpha = 0.10;
+    txtR(monthNum, W - PAD, 148, 150, 800, '#ffffff');
+    ctx.globalAlpha = 1;
+    txt(pcSummaryRangeText(sum), PAD, 166, 14, 400, '#8f939c');
+    txt(user, PAD, 198, 14, 700, '#ffffff');
+    ctx.font = font(14, 700);
+    const uW = ctx.measureText(user).width;
+    txt('|', PAD + uW + 10, 198, 13, 400, '#4a4d55');
+    txt('以有涯随无涯，殆而已矣', PAD + uW + 24, 198, 13, 400, '#9a9ea8');
+    ctx.fillStyle = 'rgba(255,255,255,0.10)';
+    ctx.fillRect(PAD, 222, W - PAD * 2, 1);
+    const statW = (W - PAD * 2) / 4;
+    [['帖', s.posts], ['回复', s.repliesMade], ['被 @', s.mentions], ['被赞', s.likes]].forEach(function (it, i) {
+        txt(String(it[1] || 0), PAD + statW * i, 276, 40, 800, '#ffffff');
+        txt(it[0], PAD + statW * i, 296, 12, 400, '#9a9ea8');
+    });
+    txt('一个月，把「在场」留成了一份记录。', PAD, 336, 13, 400, '#b9bcc4');
+
+    let y = HEAD_H + 40;
+    function secHead(no, title, top) {
+        txt(no, PAD, top + 18, 12, 800, RED);
+        txt(title, PAD + 26, top + 18, 20, 800, INK);
+        return top + 18 + 14;
+    }
+
+    const gap = 10;
+    let cy = secHead('01', '这个月的数据', y);
+    const tileW = (W - PAD * 2 - gap * 3) / 4;
+    const tileH = 76;
+    const tiles = [
+        [s.posts || 0, '发帖'],
+        [s.repliesMade || 0, '我发出的回复'],
+        [s.mentions || 0, '被 @'],
+        [s.likes || 0, '被点赞'],
+        [(sum.badges || []).length, '获得勋章'],
+        [sum.levelNow ? ('Lv' + sum.levelNow) : '—', '当前等级'],
+        [(sum.levels || []).length, '本月升级'],
+        [timeline.length, '记录天数']
+    ];
+    tiles.forEach(function (t, i) {
+        const x = PAD + (i % 4) * (tileW + gap);
+        const ty = cy + Math.floor(i / 4) * (tileH + gap);
+        rrect(x, ty, tileW, tileH, 12, '#fafafb', LINE);
+        txt(String(t[0]), x + 12, ty + 36, 26, 800, INK);
+        txt(t[1], x + 12, ty + 58, 11.5, 400, MUTED);
+    });
+    cy += tileH * 2 + gap;
+    txt('数据按你所在时区的自然日统计' + (sum.partial ? '，截至今天' : '') + '。', PAD, cy + 16, 11, 400, MUTED);
+    y = cy + 26;
+
+    cy = secHead('02', '本月之最', y + 34);
+    const cw = (W - PAD * 2 - gap * 2) / 3;
+    const cH = 108;
+    [['浏览最多', posts.topView, 'viewCount', ' 浏览'],
+     ['点赞最多', posts.topLike, 'likeCount', ' 赞'],
+     ['评论最多', posts.topComment, 'replyCount', ' 回复']].forEach(function (it, i) {
+        const x = PAD + i * (cw + gap);
+        rrect(x, cy, cw, cH, 12, '#ffffff', LINE);
+        txt(it[0], x + 14, cy + 24, 11.5, 400, MUTED);
+        if (!it[1]) {
+            txt('本月暂无数据', x + 14, cy + 56, 12, 400, MUTED);
+            return;
+        }
+        const n = it[1][it[2]] || 0;
+        txt(String(n), x + 14, cy + 58, 30, 800, RED);
+        txt(cut(it[1].title || '无标题', cw - 28, 12, 600), x + 14, cy + 80, 12, 600, INK);
+        txt(pcDayKey(it[1].createdAt) + ' · ' + n + it[3], x + 14, cy + 98, 11, 400, MUTED);
+    });
+    y = cy + cH;
+
+    cy = secHead('03', '时间线', y + 34) + 2;
+    if (!timeline.length) {
+        txt('本月还没有记录', PAD, cy + 12, 12, 400, MUTED);
+        cy += 24;
+    } else {
+        const textW = W - PAD * 2 - 76;
+        timeline.slice(0, 16).forEach(function (it) {
+            const lines = wrap(it.text, textW, 12, 400);
+            const rowH = 22 + lines.length * 17;
+            txt(it.date, PAD, cy + 13, 12, 700, INK);
+            lines.forEach(function (ln, i) {
+                txt(ln, PAD + 76, cy + 13 + i * 17, 12, 400, SUB);
+            });
+            ctx.fillStyle = LINE;
+            ctx.fillRect(PAD, cy + rowH, W - PAD * 2, 1);
+            cy += rowH;
+        });
+    }
+    y = cy;
+
+    cy = secHead('04', '勋章与等级', y + 34) + 4;
+    const badgeItems = (sum.badges || []).map(function (b) { return b.name + ' · ' + pcDayKey(b.grantedAt); });
+    if (badgeItems.length) cy = chips(badgeItems, cy, '#fdf0f1', RED, 11.5, 24) + 6;
+    else { txt('本月没有获得新勋章', PAD, cy + 14, 12, 400, MUTED); cy += 24; }
+    const levelItems = (sum.levels || []).map(function (l) { return 'Lv' + l.level + ' · ' + pcDayKey(l.occurredAt); });
+    if (levelItems.length) cy = chips(levelItems, cy, '#f3f4f7', INK, 11.5, 24) + 6;
+    else {
+        txt('本月没有升级' + (sum.levelNow ? ('（当前 Lv' + sum.levelNow + '）') : ''), PAD, cy + 14, 12, 400, MUTED);
+        cy += 24;
+    }
+    txt('本月贡献：能力 ' + (contrib.ability || 0) + ' · 责任 ' + (contrib.responsibility || 0) + ' · 关怀 ' + (contrib.care || 0), PAD, cy + 14, 12, 400, MUTED);
+    y = cy + 24;
+
+    y += 30;
+    ctx.fillStyle = LINE;
+    ctx.fillRect(PAD, y, W - PAD * 2, 1);
+    txt('#创作与作品　#PICKCAT　#月度总结', PAD, y + 28, 11.5, 600, RED);
+    txtR(user + ' · 生成于 ' + pcTimeLabel(sum.generatedAt), W - PAD, y + 28, 11, 400, MUTED);
+
+    const finalH = Math.min(MAXH, Math.ceil(y + 44));
+    const out = document.createElement('canvas');
+    out.width = W * DPR;
+    out.height = finalH * DPR;
+    const octx = out.getContext('2d');
+    octx.fillStyle = '#ffffff';
+    octx.fillRect(0, 0, out.width, out.height);
+    octx.drawImage(cv, 0, 0, W * DPR, finalH * DPR, 0, 0, out.width, out.height);
+    return out;
+}
+
+function pcSummaryText(sum) {
+    const s = sum.stats || {};
+    const posts = sum.posts || {};
+    const contrib = sum.contributions || {};
+    const timeline = pcSummaryTimeline(sum);
+    const user = (sum.owner && sum.owner.username) ? '@' + sum.owner.username : '@匿名';
+    const out = [];
+    out.push('PICKCAT 月度总结 · ' + (sum.label || sum.month) + (sum.partial ? '（截至今天）' : ''));
+    out.push(user + ' · ' + pcSummaryRangeText(sum));
+    out.push('');
+    out.push('01 这个月的数据');
+    out.push('发帖 ' + (s.posts || 0) + ' · 我发出的回复 ' + (s.repliesMade || 0) + ' · 被 @ ' + (s.mentions || 0)
+        + ' · 被赞 ' + (s.likes || 0) + ' · 勋章 ' + (sum.badges || []).length + ' · 当前 ' + (sum.levelNow ? 'Lv' + sum.levelNow : '—'));
+    out.push('');
+    out.push('02 本月之最');
+    const lineOf = function (label, p, n, unit) {
+        return label + '：' + (p ? ('《' + (p.title || '无标题') + '》' + (n || 0) + unit + '（' + pcDayKey(p.createdAt) + '）') : '本月暂无');
+    };
+    out.push(lineOf('浏览最多', posts.topView, posts.topView && posts.topView.viewCount, ' 浏览'));
+    out.push(lineOf('点赞最多', posts.topLike, posts.topLike && posts.topLike.likeCount, ' 赞'));
+    out.push(lineOf('评论最多', posts.topComment, posts.topComment && posts.topComment.replyCount, ' 回复'));
+    out.push('');
+    out.push('03 时间线');
+    if (timeline.length) timeline.forEach(function (it) { out.push(it.date + '  ' + it.text); });
+    else out.push('本月还没有记录');
+    out.push('');
+    out.push('04 勋章与等级');
+    out.push('勋章：' + ((sum.badges || []).length ? sum.badges.map(function (b) { return b.name + '(' + pcDayKey(b.grantedAt) + ')'; }).join('、') : '本月无'));
+    out.push('等级：' + ((sum.levels || []).length ? sum.levels.map(function (l) { return 'Lv' + l.level; }).join(' → ') : '本月无升级'));
+    out.push('贡献：能力 ' + (contrib.ability || 0) + ' / 责任 ' + (contrib.responsibility || 0) + ' / 关怀 ' + (contrib.care || 0));
+    out.push('');
+    out.push('#创作与作品 #PICKCAT #月度总结');
+    out.push('生成于 ' + pcTimeLabel(sum.generatedAt));
+    if (sum.warnings && sum.warnings.length) out.push('注：' + sum.warnings.join('、') + ' 部分数据可能不全');
+    return out.join('\n');
+}
+
+function pcDownloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { a.remove(); URL.revokeObjectURL(url); }, 4000);
+}
+
+function pcSummaryFileBase(sum) {
+    return 'pickcat-月度总结-' + (sum.month || '') + (sum.partial ? '-截至今天' : '');
+}
+
+function pcExportSummaryImage(sum, done) {
+    let canvas;
+    try {
+        canvas = pcDrawSummaryCanvas(sum);
+    } catch (e) {
+        if (done) done(e);
+        return;
+    }
+    canvas.toBlob(function (b) {
+        if (b) pcDownloadBlob(b, pcSummaryFileBase(sum) + '.png');
+        if (done) done(b ? null : new Error('生成图片失败'));
+    }, 'image/png');
+}
+function pcExportSummaryText(sum) {
+    const text = pcSummaryText(sum);
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    pcDownloadBlob(blob, pcSummaryFileBase(sum) + '.txt');
+    try {
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text);
+    } catch (e) { /* 复制失败不影响下载 */ }
+}
+
 function pcStorageGet(keys) {
     return new Promise(function (res) {
         try { chrome.storage.local.get(keys, res); } catch (e) { res({}); }
@@ -3491,7 +3963,42 @@ function pcRenderHistory(list, box) {
         const chev = document.createElement('span');
         chev.className = 'sum-hist-chev';
         chev.innerHTML = chevSvg;
+
+        const acts = document.createElement('div');
+        acts.className = 'sum-hist-acts';
+        const imgAct = document.createElement('button');
+        imgAct.type = 'button';
+        imgAct.className = 'sum-hist-act';
+        imgAct.title = '导出图片';
+        imgAct.setAttribute('aria-label', '导出图片');
+        imgAct.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.4"/><path d="M20 15.5l-4.3-4.3L8 19"/></svg>';
+        const txtAct = document.createElement('button');
+        txtAct.type = 'button';
+        txtAct.className = 'sum-hist-act';
+        txtAct.title = '导出文字';
+        txtAct.setAttribute('aria-label', '导出文字');
+        txtAct.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6h14"/><path d="M5 11h14"/><path d="M5 16h9"/></svg>';
+        imgAct.addEventListener('click', function (e) {
+            e.stopPropagation();
+            imgAct.disabled = true;
+            setTimeout(function () {
+                pcExportSummaryImage(sum, function (err) {
+                    imgAct.disabled = false;
+                    if (err) alert('导出图片失败：' + err.message);
+                });
+            }, 20);
+        });
+        imgAct.addEventListener('keydown', function (e) { e.stopPropagation(); });
+        txtAct.addEventListener('keydown', function (e) { e.stopPropagation(); });
+        txtAct.addEventListener('click', function (e) {
+            e.stopPropagation();
+            pcExportSummaryText(sum);
+        });
+        acts.appendChild(imgAct);
+        acts.appendChild(txtAct);
+
         head.appendChild(title);
+        head.appendChild(acts);
         head.appendChild(chev);
 
         const body = document.createElement('div');
@@ -3721,6 +4228,14 @@ function createSettingsPanel() {
 
             /* ---- 液态玻璃设置面板：重模糊 + 高饱和 + 顶部镜面高光 ---- */
             #settings-panel {
+                --accent: #4F46E5;
+                --accent-hi: #6366f1;
+                --accent-ring: rgba(79,70,229,0.22);
+                --accent-ring-soft: rgba(79,70,229,0.13);
+                --accent-shadow: rgba(79,70,229,0.36);
+                --accent-shadow-hover: rgba(79,70,229,0.42);
+                --switch-on-1: #5b9dff;
+                --switch-on-2: #3d7bff;
                 position: fixed; top: 0; right: calc(var(--panel-width) * -1);
                 width: var(--panel-width); height: 100vh;
                 background:
@@ -3814,11 +4329,256 @@ function createSettingsPanel() {
             .nav-item:hover { background: rgba(255,255,255,0.35); box-shadow: inset 0 1px 0 rgba(255,255,255,0.5); }
             .nav-item:active { transform: scale(0.94); }
             .nav-item.active {
-                background: linear-gradient(180deg, #6366f1, #4F46E5);
+                background: linear-gradient(180deg, var(--accent-hi), var(--accent));
                 color: #fff;
-                box-shadow: inset 0 1px 0 rgba(255,255,255,0.4), 0 6px 18px rgba(79,70,229,0.38);
+                box-shadow: inset 0 1px 0 rgba(255,255,255,0.4), 0 6px 18px var(--accent-shadow);
             }
             :host(.pickcat-dark) .nav-item:hover { background: rgba(255,255,255,0.12); }
+
+            /* ---- 简约 + 蓝白强调色：回到原来的蓝色体系（仍是平铺材质） ---- */
+            #settings-panel.minimal.accent-blue {
+                --accent: #4F46E5;
+                --accent-hi: #6366f1;
+                --accent-ring: rgba(79,70,229,0.16);
+                --accent-ring-soft: rgba(79,70,229,0.12);
+                --accent-shadow: rgba(79,70,229,0.26);
+                --accent-shadow-hover: rgba(79,70,229,0.30);
+                --switch-on-1: #5b9dff;
+                --switch-on-2: #3d7bff;
+                --primary: var(--accent);
+            }
+
+            /* ---- 简约主题：选中项的红色滑动竖条 ---- */
+            .nav-indicator {
+                position: absolute; left: 3px; top: 12px; width: 3px; height: 24px;
+                border-radius: 3px; background: var(--accent);
+                opacity: 0; transform: scaleY(0.35); transform-origin: center;
+                transition: top 0.38s var(--ease-apple), height 0.38s var(--ease-apple),
+                            opacity 0.25s var(--ease-apple), transform 0.38s var(--ease-apple);
+                pointer-events: none; z-index: 7;
+            }
+            #settings-panel.minimal .nav-indicator { opacity: 1; transform: scaleY(1); }
+
+            /* ---- 简约主题：红白配色 ---- */
+            #settings-panel.minimal {
+                --accent: #d81e2c;
+                --accent-hi: #f0374c;
+                --accent-ring: rgba(224,36,58,0.16);
+                --accent-ring-soft: rgba(224,36,58,0.12);
+                --accent-shadow: rgba(216,30,44,0.26);
+                --accent-shadow-hover: rgba(216,30,44,0.30);
+                --switch-on-1: #f0374c;
+                --switch-on-2: #d81e2c;
+                --primary: var(--accent);
+                background: #ffffff;
+                backdrop-filter: none; -webkit-backdrop-filter: none;
+                border-left: 1px solid #f3e4e6;
+                box-shadow: -8px 0 34px rgba(24,24,28,0.08), 0 24px 60px rgba(24,24,28,0.06);
+            }
+            #settings-panel.minimal::before { display: none; }
+            .minimal .panel-header h2 { color: #17181c; }
+            .minimal .close-btn {
+                background: #fff; border: 1px solid #f1e3e5; backdrop-filter: none; -webkit-backdrop-filter: none;
+                box-shadow: none;
+            }
+            .minimal .close-btn svg { fill: #3a3d45; }
+            .minimal .close-btn:hover { background: var(--accent-ring-soft); }
+            .minimal .nav-sidebar:hover {
+                background: #fff; border-right: 1px solid #f4e8e9;
+                backdrop-filter: none; -webkit-backdrop-filter: none;
+                box-shadow: 8px 0 26px rgba(24,24,28,0.05);
+            }
+            .minimal .nav-item { color: #44474f; }
+            .minimal .nav-item:hover { background: var(--accent-ring-soft); box-shadow: none; }
+            .minimal .nav-item.active {
+                background: transparent; color: var(--accent); box-shadow: none;
+            }
+            .minimal .nav-item.active .nav-text { font-weight: 700; }
+            .minimal .section-title { color: #17181c; }
+            .minimal .row-card {
+                background: #fff; border: 1px solid #f1e3e5;
+                backdrop-filter: none; -webkit-backdrop-filter: none;
+                box-shadow: 0 2px 10px rgba(24,24,28,0.035);
+            }
+            .minimal .row-card:hover { box-shadow: 0 10px 24px var(--accent-ring-soft); }
+            .minimal .row-title { color: #17181c; }
+            .minimal .row-desc { color: #8b8f99; }
+            .minimal .input-group input, .minimal input[type="text"], .minimal input[type="number"],
+            .minimal select, .minimal textarea {
+                background: #fff !important; border: 1px solid #efdfe1 !important;
+                box-shadow: none !important; backdrop-filter: none; -webkit-backdrop-filter: none; color: #23252b;
+            }
+            .minimal .input-group input:focus, .minimal input[type="text"]:focus, .minimal input[type="number"]:focus,
+            .minimal select:focus, .minimal textarea:focus {
+                border-color: var(--accent) !important; box-shadow: 0 0 0 3px var(--accent-ring) !important;
+            }
+            .minimal .input-group button {
+                background: linear-gradient(180deg, var(--accent-hi), var(--accent));
+                box-shadow: 0 6px 18px var(--accent-shadow);
+            }
+            .minimal .input-group button:hover { box-shadow: 0 10px 24px var(--accent-shadow-hover); }
+            .minimal .btn-secondary {
+                background: var(--accent-ring-soft); color: var(--accent); border-color: var(--accent-ring);
+                backdrop-filter: none; -webkit-backdrop-filter: none;
+            }
+            .minimal .btn-danger {
+                background: var(--accent-ring-soft); color: var(--accent); border-color: var(--accent-ring);
+                backdrop-filter: none; -webkit-backdrop-filter: none;
+            }
+            .minimal .cursor-item { background: #fff; border: 1px solid #f0e3e4; color: #3a3d45; }
+            .minimal .cursor-item.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+            /* ---- 简约主题：全面去掉磨砂材质，改为普通平铺材质 ---- */
+            #settings-panel.minimal *,
+            #settings-panel.minimal *::before,
+            #settings-panel.minimal *::after {
+                backdrop-filter: none !important;
+                -webkit-backdrop-filter: none !important;
+            }
+            .minimal .close-btn,
+            .minimal .sc-item,
+            .minimal .cursor-item,
+            .minimal .ws-btn,
+            .minimal .ws-chip,
+            .minimal .min-btn,
+            .minimal .open-btn,
+            .minimal .ws-search,
+            .minimal .ws-settings input,
+            .minimal .ws-settings select,
+            .minimal button {
+                background: #ffffff;
+                background-image: none;
+                border: 1px solid #f0e2e4;
+                color: #3a3d45;
+                box-shadow: none;
+            }
+            .minimal .close-btn:hover,
+            .minimal .sc-item:hover,
+            .minimal .cursor-item:hover,
+            .minimal .ws-btn:hover,
+            .minimal .ws-chip:hover,
+            .minimal .min-btn:hover,
+            .minimal .open-btn:hover,
+            .minimal button:hover {
+                background: var(--accent-ring-soft);
+                box-shadow: none;
+            }
+            .minimal .input-group button,
+            .minimal .input-group button:hover {
+                background: linear-gradient(180deg, var(--accent-hi), var(--accent));
+                background-image: linear-gradient(180deg, var(--accent-hi), var(--accent));
+                border: none;
+                color: #fff;
+            }
+            .minimal .input-group button:hover { box-shadow: 0 10px 24px var(--accent-shadow-hover); }
+            .minimal .cursor-item.active,
+            .minimal .cursor-item.active:hover {
+                background: var(--accent); border-color: var(--accent); color: #fff;
+            }
+            .minimal .ws-chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+            /* ---- 插件设置：主题选择卡 ---- */
+            .theme-picker { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; }
+            .theme-opt {
+                cursor: pointer; border-radius: 16px; padding: 12px;
+                border: 1px solid var(--glass-border);
+                background: linear-gradient(180deg, rgba(255,255,255,0.46), rgba(255,255,255,0.20));
+                backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+                transition: border-color 0.25s var(--ease-apple), box-shadow 0.25s var(--ease-apple), transform 0.25s var(--ease-apple);
+            }
+            .theme-opt:hover { transform: translateY(-2px); }
+            .theme-opt.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }
+            .theme-opt .t-name { font-size: 13px; font-weight: 700; color: var(--text-main); margin-bottom: 8px; }
+            .theme-opt .t-prev { height: 52px; border-radius: 10px; margin-bottom: 8px; }
+            .theme-opt .t-prev.glass {
+                background: linear-gradient(150deg, rgba(255,255,255,0.9), rgba(255,255,255,0.42) 60%, rgba(120,140,180,0.18));
+                border: 1px solid rgba(255,255,255,0.85);
+                box-shadow: inset 0 1px 0 rgba(255,255,255,0.9), 0 6px 14px rgba(20,30,50,0.10);
+            }
+            .theme-opt .t-prev.minimal { background: #fff; border: 1px solid #efdfe1; position: relative; }
+            .theme-opt .t-prev.minimal::before {
+                content: ""; position: absolute; left: 10px; top: 16px; width: 3px; height: 20px;
+                border-radius: 3px; background: var(--accent);
+            }
+            .theme-opt .t-desc { font-size: 11.5px; color: var(--text-muted); line-height: 1.4; }
+            .minimal .theme-opt {
+                background: #fff; border: 1px solid #f1e3e5;
+                backdrop-filter: none; -webkit-backdrop-filter: none;
+            }
+
+            /* ---- 简约强调色选择 ---- */
+            .accent-picker { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; }
+            .theme-opt .t-prev.swatch { height: 26px; border-radius: 8px; }
+            .theme-opt .t-prev.swatch-red { background: linear-gradient(135deg, #f0374c, #d81e2c); }
+            .theme-opt .t-prev.swatch-blue { background: linear-gradient(135deg, #6366f1, #4F46E5); }
+            .theme-opt .t-prev.swatch-gray {
+                background: linear-gradient(135deg, rgba(255,255,255,0.9), rgba(180,190,210,0.5));
+                border: 1px solid rgba(255,255,255,0.9);
+            }
+
+            /* ---- 快捷键 ---- */
+            .hk-list { display: flex; flex-direction: column; gap: 8px; }
+            .hk-item {
+                display: flex; flex-direction: column; gap: 8px; padding: 10px;
+                border-radius: 12px; background: rgba(255,255,255,0.34);
+                border: 1px solid var(--glass-border); color: var(--text-main);
+                box-shadow: inset 0 1px 0 rgba(255,255,255,0.5);
+            }
+            .hk-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+            .hk-line > .hk-text { flex: 1 1 auto; min-width: 0; }
+            .hk-fn.hk-fn-inline {
+                width: auto; flex: 0 0 auto; max-width: 116px; min-width: 0;
+                padding: 8px 6px; text-overflow: ellipsis; white-space: nowrap;
+            }
+            .hk-combo {
+                flex: none; display: inline-flex; align-items: center; justify-content: center;
+                min-width: 104px; padding: 7px 12px; border-radius: 8px; cursor: pointer;
+                font-size: 12px; font-weight: 700; white-space: nowrap; line-height: 1.2;
+                color: var(--accent); background: var(--accent-ring-soft); border: 1px solid var(--accent-ring);
+            }
+            .hk-combo.recording { background: var(--accent); color: #fff; }
+            .hk-combo-draft {
+                min-width: 132px; color: var(--text-muted); background: transparent;
+                border-style: dashed; border-color: var(--glass-border); font-weight: 600;
+            }
+            .hk-combo-draft.recording { border-color: var(--accent); color: var(--accent); background: transparent; }
+            .hk-form {
+                display: flex; flex-direction: column; gap: 8px; padding: 12px;
+                border-radius: 12px; border: 1px dashed var(--glass-border); background: rgba(255,255,255,0.18);
+            }
+            .hk-ok {
+                width: 100%; padding: 10px; border-radius: 10px; cursor: pointer; font: inherit;
+                font-size: 13px; font-weight: 700; color: #fff; border: none;
+                background: linear-gradient(180deg, var(--accent-hi), var(--accent));
+                box-shadow: 0 6px 16px var(--accent-shadow);
+            }
+            .hk-ok:hover { filter: brightness(1.06); }
+            .hk-ok:active { transform: scale(0.98); }
+            .minimal .hk-ok, .minimal .hk-ok:hover {
+                background: linear-gradient(180deg, var(--accent-hi), var(--accent));
+                background-image: linear-gradient(180deg, var(--accent-hi), var(--accent));
+                border: none; color: #fff;
+            }
+            .minimal .hk-del, .minimal .hk-del:hover {
+                background: var(--accent-ring-soft); border: 1px solid var(--accent-ring); color: var(--accent);
+            }
+            .minimal .hk-form { background: #fff; border-color: #eddadd; }
+            .hk-sum {
+                flex: 1; min-width: 0; font-size: 12.5px; color: var(--text-main);
+                overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
+            }
+            .hk-fn-inline { width: auto; flex: none; }
+            .hk-del {
+                flex: none; padding: 5px 9px; border-radius: 8px; cursor: pointer;
+                border: 1px solid rgba(239,68,68,0.32); background: rgba(239,68,68,0.12);
+                color: #dc2626; font-size: 11.5px; font-weight: 600;
+            }
+            .hk-text, .hk-fn {
+                width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 10px;
+                border: 1px solid var(--input-border); background: var(--input-bg); color: var(--text-main); font-size: 12.5px;
+            }
+            .hk-empty { font-size: 12px; color: var(--text-muted); padding: 4px 2px; }
+            .minimal .hk-item { background: #fff; border: 1px solid #f1e3e5; backdrop-filter: none; -webkit-backdrop-filter: none; }
 
             .content-area { flex: 1; padding: 20px 24px 28px 98px; overflow-y: auto; display: flex; flex-direction: column; gap: 22px; }
             .tab-content { display: none; flex-direction: column; gap: 12px; animation: pickcat-tab-in 0.4s var(--ease-apple) both; }
@@ -3874,7 +4634,7 @@ function createSettingsPanel() {
                 transition: background 0.25s var(--ease-apple), box-shadow 0.25s var(--ease-apple);
             }
             .sc-item:hover { box-shadow: inset 0 1px 0 var(--glass-sheen), 0 6px 16px rgba(15,20,40,0.08); }
-            .sc-item input { width: 14px; height: 14px; margin: 0; accent-color: #4F46E5; }
+            .sc-item input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }
 
             /* ---- 苹果风开关（弹簧手感） ---- */
             .toggle-switch { position: relative; width: 46px; height: 26px; flex-shrink: 0; }
@@ -3889,7 +4649,7 @@ function createSettingsPanel() {
                 background: linear-gradient(180deg, #ffffff, #f1f3f7); transition: transform 0.35s var(--ease-spring);
                 border-radius: 50%; box-shadow: 0 2px 5px rgba(0,0,0,0.24), 0 0 0 0.5px rgba(0,0,0,0.05);
             }
-            input:checked + .toggle-slider { background: linear-gradient(180deg, #5b9dff, #3d7bff); }
+            input:checked + .toggle-slider { background: linear-gradient(180deg, var(--switch-on-1), var(--switch-on-2)); }
             input:checked + .toggle-slider:before { transform: translateX(20px); }
 
             .input-group { display: flex; gap: 8px; width: 100%; margin-top: 8px; }
@@ -3900,20 +4660,20 @@ function createSettingsPanel() {
                 box-shadow: inset 0 1px 2px rgba(15,20,40,0.05);
                 transition: border-color 0.25s var(--ease-apple), box-shadow 0.25s var(--ease-apple), background 0.25s;
             }
-            .input-group input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(79,70,229,0.22), inset 0 1px 2px rgba(15,20,40,0.05); background: var(--input-bg); }
+            .input-group input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--accent-ring), inset 0 1px 2px rgba(15,20,40,0.05); background: var(--input-bg); }
             input[type="text"]:not(.input-group input), input[type="number"]:not(.input-group input), select, textarea {
                 background: var(--input-bg); color: var(--text-main); border: 1px solid var(--input-border);
             }
             input[type="text"]:focus, input[type="number"]:focus, select:focus, textarea:focus {
-                border-color: var(--primary); box-shadow: 0 0 0 3px rgba(79,70,229,0.22); outline: none;
+                border-color: var(--primary); box-shadow: 0 0 0 3px var(--accent-ring); outline: none;
             }
             .input-group button {
-                padding: 10px 18px; background: linear-gradient(180deg, #6366f1, #4F46E5); color: white; border: none;
+                padding: 10px 18px; background: linear-gradient(180deg, var(--accent-hi), var(--accent)); color: white; border: none;
                 border-radius: 12px; cursor: pointer; font-weight: 600;
-                box-shadow: inset 0 1px 0 rgba(255,255,255,0.32), 0 6px 18px rgba(79,70,229,0.36);
+                box-shadow: inset 0 1px 0 rgba(255,255,255,0.32), 0 6px 18px var(--accent-shadow);
                 transition: transform 0.3s var(--ease-spring), filter 0.25s var(--ease-apple), box-shadow 0.3s var(--ease-apple);
             }
-            .input-group button:hover { transform: translateY(-1px) scale(1.02); filter: brightness(1.08); box-shadow: inset 0 1px 0 rgba(255,255,255,0.32), 0 10px 26px rgba(79,70,229,0.42); }
+            .input-group button:hover { transform: translateY(-1px) scale(1.02); filter: brightness(1.08); box-shadow: inset 0 1px 0 rgba(255,255,255,0.32), 0 10px 26px var(--accent-shadow-hover); }
             .input-group button:active { transform: scale(0.95); filter: brightness(0.96); }
 
             .btn-secondary, .btn-danger {
@@ -3923,8 +4683,8 @@ function createSettingsPanel() {
             .btn-secondary:hover { transform: translateY(-1px); }
             .btn-danger:hover { transform: translateY(-1px); }
             .btn-secondary:active, .btn-danger:active { transform: scale(0.95); }
-            .btn-secondary { background: rgba(16, 185, 129, 0.12); color: #059669; border: 1px solid rgba(16, 185, 129, 0.32); backdrop-filter: blur(10px); }
-            .btn-secondary:hover { background: rgba(16, 185, 129, 0.2); box-shadow: 0 6px 16px rgba(16,185,129,0.18); }
+            .btn-secondary { background: var(--accent-ring-soft); color: var(--accent); border: 1px solid var(--accent-ring); backdrop-filter: blur(10px); }
+            .btn-secondary:hover { background: var(--accent-ring); box-shadow: 0 6px 16px var(--accent-ring-soft); }
             .btn-danger { background: rgba(239, 68, 68, 0.12); color: #dc2626; border: 1px solid rgba(239, 68, 68, 0.32); backdrop-filter: blur(10px); }
             .btn-danger:hover { background: rgba(239, 68, 68, 0.2); box-shadow: 0 6px 16px rgba(239,68,68,0.18); }
 
@@ -3936,7 +4696,7 @@ function createSettingsPanel() {
                 transition: transform 0.3s var(--ease-apple), border-color 0.25s, box-shadow 0.3s;
             }
             .cursor-item:hover { transform: translateY(-1px); }
-            .cursor-item.active { border-color: var(--primary); background: rgba(79,70,229,0.12); color: var(--primary); font-weight: bold; box-shadow: inset 0 1px 0 rgba(255,255,255,0.5), 0 0 0 3px rgba(79,70,229,0.14); }
+            .cursor-item.active { border-color: var(--primary); background: var(--accent-ring-soft); color: var(--primary); font-weight: bold; box-shadow: inset 0 1px 0 rgba(255,255,255,0.5), 0 0 0 3px var(--accent-ring); }
 
             .suffix-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
             .suffix-item { display: flex; justify-content: space-between; padding: 10px; background: rgba(255,255,255,0.34); border: 1px solid var(--glass-border); border-radius: 12px; color: var(--text-main); box-shadow: inset 0 1px 0 rgba(255,255,255,0.5); }
@@ -3947,14 +4707,14 @@ function createSettingsPanel() {
             /* ---------- 创意工坊 ---------- */
             .ws-top { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
             .ws-search { flex: 1; padding: 9px 12px; border-radius: 12px; border: 1px solid var(--glass-border); background: rgba(255,255,255,0.36); color: var(--text-main); font-size: 13px; outline: none; backdrop-filter: blur(12px); box-shadow: inset 0 1px 2px rgba(15,20,40,0.05); transition: box-shadow 0.25s, border-color 0.25s; }
-            .ws-search:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(79,70,229,0.16); }
+            .ws-search:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--accent-ring); }
             .ws-status { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--text-muted); margin-bottom: 10px; gap: 8px; }
             .ws-safemode { display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
             .ws-safemode input { accent-color: #ef4444; }
             .ws-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
             .ws-chip { padding: 6px 12px; border-radius: 999px; border: 1px solid var(--glass-border); background: rgba(255,255,255,0.30); color: var(--text-muted); font-size: 12px; cursor: pointer; backdrop-filter: blur(10px); transition: all 0.25s var(--ease-apple); }
             .ws-chip:hover { transform: translateY(-1px); background: rgba(255,255,255,0.45); }
-            .ws-chip.active { border-color: var(--primary); color: var(--primary); background: rgba(79,70,229,0.14); font-weight: 600; box-shadow: 0 0 0 2px rgba(79,70,229,0.12); }
+            .ws-chip.active { border-color: var(--primary); color: var(--primary); background: var(--accent-ring-soft); font-weight: 600; box-shadow: 0 0 0 2px var(--accent-ring-soft); }
             .ws-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
             .ws-card {
                 border: 1px solid var(--glass-border); background: linear-gradient(180deg, rgba(255,255,255,0.42), rgba(255,255,255,0.18));
@@ -3975,7 +4735,7 @@ function createSettingsPanel() {
             .ws-desc { font-size: 11.5px; line-height: 1.5; color: var(--text-muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
             .ws-author { font-size: 10.5px; color: var(--text-muted); opacity: .85; margin: -3px 0 7px 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
             .ws-tags { display: flex; gap: 4px; flex-wrap: wrap; }
-            .ws-tag { font-size: 10px; padding: 2px 6px; border-radius: 5px; background: rgba(99,102,241,0.14); color: var(--primary); }
+            .ws-tag { font-size: 10px; padding: 2px 6px; border-radius: 5px; background: var(--accent-ring-soft); color: var(--primary); }
             .ws-tag.danger { background: rgba(239,68,68,0.14); color: #ef4444; }
             .ws-tag.claim { background: rgba(245,158,11,0.18); color: #b45309; }
             .ws-tag.warn { background: rgba(239,68,68,0.14); color: #ef4444; }
@@ -3985,7 +4745,7 @@ function createSettingsPanel() {
             .ws-btn { flex: 1; padding: 7px 8px; font-size: 12px; border-radius: 10px; border: 1px solid var(--glass-border); background: rgba(255,255,255,0.28); color: var(--text-main); cursor: pointer; transition: transform 0.25s var(--ease-apple), border-color 0.2s, color 0.2s, background 0.2s; backdrop-filter: blur(10px); }
             .ws-btn:hover { border-color: var(--primary); color: var(--primary); background: rgba(255,255,255,0.4); transform: translateY(-1px); }
             .ws-btn:active { transform: scale(0.95); }
-            .ws-btn.primary { background: linear-gradient(180deg, #6366f1, #4F46E5); border-color: rgba(79,70,229,0.5); color: #fff; box-shadow: inset 0 1px 0 rgba(255,255,255,0.3), 0 6px 16px rgba(79,70,229,0.32); }
+            .ws-btn.primary { background: linear-gradient(180deg, var(--accent-hi), var(--accent)); border-color: var(--accent); color: #fff; box-shadow: inset 0 1px 0 rgba(255,255,255,0.3), 0 6px 16px var(--accent-shadow); }
             .ws-btn.primary:hover { opacity: 0.9; color: #fff; transform: translateY(-1px); }
             .ws-btn.danger { background: #ef4444; border-color: rgba(239,68,68,0.5); color: #fff; box-shadow: inset 0 1px 0 rgba(255,255,255,0.3), 0 6px 16px rgba(239,68,68,0.3); }
             .ws-empty { grid-column: 1 / -1; text-align: center; color: var(--text-muted); font-size: 12.5px; padding: 26px 8px; line-height: 1.8; }
@@ -4028,7 +4788,7 @@ function createSettingsPanel() {
             .sum-table { width: 100%; border-collapse: collapse; font-size: 12px; color: var(--text-main); }
             .sum-table th, .sum-table td { border-bottom: 1px solid var(--glass-border); padding: 6px 6px; text-align: left; vertical-align: top; }
             .sum-table th { color: var(--text-muted); font-weight: 600; font-size: 11px; }
-            .sum-chip { display: inline-block; padding: 1px 8px; margin: 2px 4px 2px 0; border-radius: 999px; background: rgba(79,70,229,0.12); color: var(--text-main); font-size: 11.5px; line-height: 1.6; }
+            .sum-chip { display: inline-block; padding: 1px 8px; margin: 2px 4px 2px 0; border-radius: 999px; background: var(--accent-ring-soft); color: var(--text-main); font-size: 11.5px; line-height: 1.6; }
             .sum-chip.badge { background: rgba(245,158,11,0.16); }
             .sum-chip.level { background: rgba(16,185,129,0.14); }
             .sum-link { color: var(--primary); text-decoration: none; }
@@ -4040,22 +4800,30 @@ function createSettingsPanel() {
                 box-shadow: inset 0 1px 0 var(--glass-sheen), 0 4px 14px rgba(15,20,40,0.05);
                 transition: border-color 0.22s, box-shadow 0.28s, transform 0.28s var(--ease-apple);
             }
-            .sum-hist-card:hover { border-color: rgba(79,70,229,0.32); box-shadow: inset 0 1px 0 var(--glass-sheen), 0 8px 22px rgba(15,20,40,0.09); }
-            .sum-hist-card.open { border-color: rgba(79,70,229,0.42); box-shadow: inset 0 1px 0 var(--glass-sheen), 0 10px 26px rgba(79,70,229,0.13); }
+            .sum-hist-card:hover { border-color: var(--accent-ring); box-shadow: inset 0 1px 0 var(--glass-sheen), 0 8px 22px rgba(15,20,40,0.09); }
+            .sum-hist-card.open { border-color: var(--accent-ring); box-shadow: inset 0 1px 0 var(--glass-sheen), 0 10px 26px var(--accent-ring-soft); }
             .sum-hist-head {
                 display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 14px;
                 cursor: pointer; user-select: none; -webkit-user-select: none; outline: none;
             }
             .sum-hist-head:hover .sum-hist-title { color: var(--primary); }
-            .sum-hist-head:focus-visible { box-shadow: inset 0 0 0 2px rgba(79,70,229,0.35); border-radius: 14px; }
+            .sum-hist-head:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-ring); border-radius: 14px; }
             .sum-hist-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; font-size: 13.5px; font-weight: 700; color: var(--text-main); transition: color 0.2s; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
             .sum-hist-tag { font-size: 10.5px; font-weight: 600; color: #b45309; background: rgba(245,158,11,0.16); border-radius: 999px; padding: 1px 7px; }
+            .sum-hist-acts { display: flex; align-items: center; gap: 2px; flex: 0 0 auto; }
+            .sum-hist-act {
+                width: 23px; height: 23px; flex: 0 0 23px; padding: 0; border: none;
+                display: flex; align-items: center; justify-content: center;
+                border-radius: 7px; background: transparent; color: var(--text-muted);
+                cursor: pointer; transition: color 0.2s, background 0.2s;
+            }
+            .sum-hist-act:hover { color: var(--accent); background: var(--accent-ring-soft); }
             .sum-hist-chev {
                 width: 23px; height: 23px; flex: 0 0 23px; border-radius: 8px; display: flex; align-items: center; justify-content: center;
-                color: var(--text-muted); background: rgba(79,70,229,0.08);
+                color: var(--text-muted); background: var(--accent-ring-soft);
                 transition: transform 0.3s var(--ease-apple), background 0.22s, color 0.22s;
             }
-            .sum-hist-card.open .sum-hist-chev { transform: rotate(180deg); background: rgba(79,70,229,0.18); color: var(--primary); }
+            .sum-hist-card.open .sum-hist-chev { transform: rotate(180deg); background: var(--accent-ring-soft); color: var(--primary); }
             .sum-hist-body { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 0.34s var(--ease-apple), opacity 0.24s ease; }
             .sum-hist-body > div { overflow: hidden; }
             .sum-hist-card.open .sum-hist-body { grid-template-rows: 1fr; opacity: 1; }
@@ -4080,7 +4848,7 @@ function createSettingsPanel() {
 
         <div id="settings-panel">
             <div class="panel-header">
-                <h2>pickcat plus PRO 设置</h2>
+                <h2>pickcat PRO 设置</h2>
                 <button class="close-btn" id="close-panel">
                     <svg viewBox="0 0 24 24"><path d="M6.225 4.811a1 1 0 0 0-1.414 1.414L10.586 12l-5.775 5.775a1 1 0 1 0 1.414 1.414L12 13.414l5.775 5.775a1 1 0 0 0 1.414-1.414L13.414 12l5.775-5.775a1 1 0 0 0-1.414-1.414L12 10.586 6.225 4.811z"/></svg>
                 </button>
@@ -4088,6 +4856,7 @@ function createSettingsPanel() {
             
             <div class="panel-body">
                 <div class="nav-sidebar">
+                    <div class="nav-indicator"></div>
                     <div class="nav-item active" data-tab="tab-appearance">
                         <svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 0 0 0 18c1.66 0 3-1.34 3-3 0-.55-.45-1-1-1s-1 .45-1 1c0 .55-.45 1-1 1-3.86 0-7-3.14-7-7s3.14-7 7-7 7 3.14 7 7c0 1.1-.9 2-2 2h-1.5c-1.38 0-2.5 1.12-2.5 2.5S14.62 19 16 19h2c1.66 0 3-1.34 3-3a9 9 0 0 0-9-9z"/></svg>
                         <span class="nav-text">外观设置</span>
@@ -4107,6 +4876,10 @@ function createSettingsPanel() {
                     <div class="nav-item" data-tab="tab-summary">
                         <svg viewBox="0 0 24 24"><path d="M4 20h16v2H4zM6 18V9h3v9H6zm4.5 0V5h3v13h-3zm4.5 0v-6h3v6h-3z"/></svg>
                         <span class="nav-text">月度总结</span>
+                    </div>
+                    <div class="nav-item" data-tab="tab-plugins">
+                        <svg viewBox="0 0 24 24"><path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/></svg>
+                        <span class="nav-text">插件设置</span>
                     </div>
                     <div class="nav-item" data-tab="tab-about">
                         <svg viewBox="0 0 24 24"><path d="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"/></svg>
@@ -4303,6 +5076,24 @@ function createSettingsPanel() {
                             </div>
                             <div style="font-size: 18px;">›</div>
                         </div>
+
+                        <div class="section-title" style="margin-top: 12px;">⌨️ 自定义快捷键</div>
+                        <div class="row-card" style="flex-direction: column; align-items: stretch; gap: 10px;">
+                            <div class="row-desc">按下快捷键即可向当前输入框填充内容，或一键开关某个功能。快捷键必须包含 Ctrl / Alt / Shift / Cmd 中的至少一个。</div>
+                            <div id="hotkeyList" class="hk-list"></div>
+                            <div class="hk-form">
+                                <div class="hk-line">
+                                    <span id="hkDraftCombo" class="hk-combo hk-combo-draft" tabindex="0">点击录制快捷键</span>
+                                    <select id="hkDraftType" class="hk-fn hk-fn-inline">
+                                        <option value="fill">填充内容</option>
+                                        <option value="toggle">开关功能</option>
+                                    </select>
+                                </div>
+                                <input id="hkDraftText" class="hk-text" type="text" placeholder="要填充的内容，例如常用签名、邮箱…">
+                                <select id="hkDraftFn" class="hk-fn" style="display:none;"></select>
+                                <button id="hkDraftOk" class="hk-ok">确定添加</button>
+                            </div>
+                        </div>
                     </div>
 
                     <div class="tab-content" id="tab-typing">
@@ -4425,6 +5216,43 @@ function createSettingsPanel() {
                         <div id="sumHistory" class="suffix-list"></div>
                     </div>
 
+                    <div class="tab-content" id="tab-plugins">
+                        <div class="section-title">🎨 界面主题</div>
+                        <div class="row-card" style="flex-direction: column; align-items: stretch; gap: 4px;">
+                            <div class="row-info">
+                                <div class="row-title">设置页外观</div>
+                                <div class="row-desc">只影响扩展设置面板，不改变站点页面</div>
+                            </div>
+                            <div class="theme-picker">
+                                <div class="theme-opt" data-theme="glass">
+                                    <div class="t-name">磨砂玻璃</div>
+                                    <div class="t-prev glass"></div>
+                                    <div class="t-desc">半透明液态玻璃，随背景模糊</div>
+                                </div>
+                                <div class="theme-opt" data-theme="minimal">
+                                    <div class="t-name">简约</div>
+                                    <div class="t-prev minimal"></div>
+                                    <div class="t-desc">纯白平铺材质，选中项左侧竖条</div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="row-card" id="accentCard" style="flex-direction: column; align-items: stretch; gap: 4px;">
+                            <div class="row-info">
+                                <div class="row-title">简约强调色</div>
+                                <div class="row-desc">仅在简约主题下生效，可自由切换红白 / 蓝白</div>
+                            </div>
+                            <div class="accent-picker">
+                                <div class="theme-opt accent-opt active" data-accent="red">
+                                    <div class="t-name">红白配色</div>
+                                    <div class="t-prev swatch swatch-red"></div>
+                                </div>
+                                <div class="theme-opt accent-opt" data-accent="blue">
+                                    <div class="t-name">蓝白配色</div>
+                                    <div class="t-prev swatch swatch-blue"></div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
                     <div class="tab-content" id="tab-about">
                         <div class="section-title">官方版本</div>
                         <div class="row-card" style="flex-direction: column; align-items: flex-start; gap: 12px;">
@@ -4440,7 +5268,7 @@ function createSettingsPanel() {
                         </div>
                         <div class="section-title" style="margin-top:14px;">现有版本</div>
                         <div class="row-card" style="flex-direction: column; align-items: flex-start; gap: 12px;">
-                            <h3 style="margin:0; color:var(--text-main);">pickcat plus PRO V1.3.0</h3>
+                            <h3 style="margin:0; color:var(--text-main);">pickcat PRO V1.3.2</h3>
                             <p style="margin:0; font-size:13px; color:var(--text-muted); line-height:1.6;">
                                 基于社区版定制的个人增强版：液态玻璃主题、苹果式动效，<br>
                                 支持站点 Logo 替换与自定义背景。由 Helencpu 独立维护。
@@ -4455,17 +5283,17 @@ function createSettingsPanel() {
                             <button id="resetCancelBtn" style="display:none; padding:10px 14px; background:transparent; color:var(--text-muted); border:1px solid var(--border); border-radius:8px; cursor:pointer; font:inherit;">取消</button>
                         </div>
                         <div id="replayOnboardCard" role="button" tabindex="0" style="margin-top:14px; width:100%; box-sizing:border-box; display:flex; align-items:center; gap:14px; padding:14px 16px; border-radius:14px; cursor:pointer; user-select:none;
-                             background:linear-gradient(135deg, rgba(99,102,241,0.14), rgba(79,70,229,0.06)); border:1px solid rgba(99,102,241,0.28);
-                             box-shadow:0 6px 20px rgba(79,70,229,0.10), inset 0 1px 0 rgba(255,255,255,0.45);
+                             background:linear-gradient(135deg, var(--accent-ring-soft), transparent); border:1px solid var(--accent-ring);
+                             box-shadow:0 6px 20px var(--accent-ring-soft), inset 0 1px 0 rgba(255,255,255,0.45);
                              transition:transform .22s cubic-bezier(.32,.72,0,1), box-shadow .22s ease, border-color .22s ease;">
                             <div style="width:38px; height:38px; border-radius:12px; display:flex; align-items:center; justify-content:center; font-size:19px; flex:none;
-                                 background:linear-gradient(180deg,#6366f1,#4F46E5); box-shadow:0 6px 16px rgba(79,70,229,0.35);">🎓</div>
+                                 background:linear-gradient(180deg,var(--accent-hi),var(--accent)); box-shadow:0 6px 16px var(--accent-shadow);">🎓</div>
                             <div style="flex:1; min-width:0; text-align:left;">
                                 <div style="font-size:14px; font-weight:700; color:var(--text-main); line-height:1.4;">再看一遍新手引导</div>
                                 <div style="font-size:12px; color:var(--text-muted); line-height:1.5; margin-top:2px;">再走一遍功能介绍，结尾有粒子合成动画</div>
                             </div>
                             <div style="flex:none; width:26px; height:26px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:15px; font-weight:700; color:#fff;
-                                 background:linear-gradient(180deg,#6366f1,#4F46E5); box-shadow:0 4px 12px rgba(79,70,229,0.32);">›</div>
+                                 background:linear-gradient(180deg,var(--accent-hi),var(--accent)); box-shadow:0 4px 12px var(--accent-shadow);">›</div>
                         </div>
                     </div>
                 </div>
@@ -4599,12 +5427,250 @@ function createSettingsPanel() {
 
     const navItems = shadow.querySelectorAll('.nav-item');
     const tabContents = shadow.querySelectorAll('.tab-content');
+    const navIndicator = shadow.querySelector('.nav-indicator');
+    const panelThemeOpts = shadow.querySelectorAll('.theme-opt[data-theme]');
+    const panelAccentOpts = shadow.querySelectorAll('.accent-opt[data-accent]');
+    let panelThemeNow = 'glass';
+    let panelAccentNow = 'red';
+
+    function syncNavIndicator() {
+        if (!navIndicator) return;
+        const active = shadow.querySelector('.nav-item.active');
+        if (!active) return;
+        const h = 24;
+        navIndicator.style.height = h + 'px';
+        navIndicator.style.top = (active.offsetTop + (active.offsetHeight - h) / 2) + 'px';
+    }
+
+    function applyPanelTheme(theme, accent) {
+        const minimal = theme === 'minimal';
+        panelThemeNow = minimal ? 'minimal' : 'glass';
+        panelAccentNow = accent === 'blue' ? 'blue' : 'red';
+        panel.classList.toggle('minimal', minimal);
+        panel.classList.toggle('accent-blue', minimal && panelAccentNow === 'blue');
+        panelThemeOpts.forEach((o) => {
+            o.classList.toggle('active', (o.dataset.theme === 'minimal') === minimal);
+        });
+        panelAccentOpts.forEach((o) => {
+            o.classList.toggle('active', (o.dataset.accent === 'blue') === (panelAccentNow === 'blue'));
+        });
+        const accentCard = shadow.getElementById('accentCard');
+        if (accentCard) accentCard.classList.toggle('disabled-area', !minimal);
+        requestAnimationFrame(syncNavIndicator);
+    }
+
+    panelThemeOpts.forEach((opt) => {
+        opt.addEventListener('click', () => {
+            const theme = opt.dataset.theme === 'minimal' ? 'minimal' : 'glass';
+            applyPanelTheme(theme, panelAccentNow);
+            try { chrome.storage.local.set({ pickcatPanelTheme: theme }); } catch (e) { /* ignore */ }
+        });
+    });
+
+    panelAccentOpts.forEach((opt) => {
+        opt.addEventListener('click', () => {
+            const accent = opt.dataset.accent === 'blue' ? 'blue' : 'red';
+            applyPanelTheme(panelThemeNow, accent);
+            try { chrome.storage.local.set({ pickcatPanelAccent: accent }); } catch (e) { /* ignore */ }
+        });
+    });
+
+    // ---- 自定义快捷键界面 ----
+    const hotkeyListEl = shadow.getElementById('hotkeyList');
+    const hkDraftCombo = shadow.getElementById('hkDraftCombo');
+    const hkDraftType = shadow.getElementById('hkDraftType');
+    const hkDraftText = shadow.getElementById('hkDraftText');
+    const hkDraftFn = shadow.getElementById('hkDraftFn');
+    const hkDraftOk = shadow.getElementById('hkDraftOk');
+    let hotkeyDraft = [];
+    let hkSeq = 0;
+    let hkPendingCombo = '';
+
+    function hkFnLabel(fnId) {
+        const f = HOTKEY_FUNCS.find((x) => x.id === fnId);
+        return f ? f.label : '未选择功能';
+    }
+
+    function hkPersist() {
+        const list = hotkeyDraft.filter((it) => it && it.combo).map((it) => Object.assign({}, it));
+        customHotkeys = list;
+        try { chrome.storage.local.set({ pickcatHotkeys: list }); } catch (e) { /* ignore */ }
+    }
+
+    function hkRecord(el, done) {
+        if (el.__recording) return;
+        el.__recording = true;
+        el.classList.add('recording');
+        const prevText = el.textContent;
+        el.textContent = '按下组合键…';
+        try { el.focus(); } catch (e) { /* ignore */ }
+        const stop = () => {
+            el.__recording = false;
+            el.removeEventListener('keydown', onKey, true);
+            el.classList.remove('recording');
+            try { el.blur(); } catch (e) { /* ignore */ }
+        };
+        const onKey = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.key === 'Escape') { el.textContent = prevText; stop(); return; }
+            if (hotkeyIsModifierOnly(e)) { el.textContent = '再按主键…'; return; }
+            const combo = hotkeyComboFromEvent(e);
+            if (!combo || combo.indexOf('+') < 0) { el.textContent = '需带 Ctrl/Alt/Shift/Cmd'; return; }
+            stop();
+            done(combo);
+        };
+        el.addEventListener('keydown', onKey, true);
+    }
+
+    function hkSyncDraftType() {
+        const isToggle = hkDraftType && hkDraftType.value === 'toggle';
+        if (hkDraftText) hkDraftText.style.display = isToggle ? 'none' : 'block';
+        if (hkDraftFn) hkDraftFn.style.display = isToggle ? 'block' : 'none';
+        if (isToggle && hkDraftFn && !hkDraftFn.options.length) {
+            HOTKEY_FUNCS.forEach((f) => {
+                const o = document.createElement('option');
+                o.value = f.id;
+                o.textContent = f.label;
+                hkDraftFn.appendChild(o);
+            });
+        }
+    }
+
+    function hkResetDraft() {
+        hkPendingCombo = '';
+        if (hkDraftCombo) hkDraftCombo.textContent = '点击录制快捷键';
+        if (hkDraftText) hkDraftText.value = '';
+        if (hkDraftType) hkDraftType.value = 'fill';
+        hkSyncDraftType();
+    }
+
+    function hkSummaryText(rule) {
+        return rule.type === 'toggle'
+            ? ('开关：' + hkFnLabel(rule.fn))
+            : ('填充：' + (rule.text ? rule.text : '（内容为空）'));
+    }
+
+    function hkEditRule(rule) {
+        hkPendingCombo = rule.combo || '';
+        if (hkDraftCombo) hkDraftCombo.textContent = rule.combo || '点击录制快捷键';
+        if (hkDraftType) hkDraftType.value = rule.type === 'toggle' ? 'toggle' : 'fill';
+        hkSyncDraftType();
+        if (rule.type === 'toggle') {
+            if (hkDraftFn) hkDraftFn.value = rule.fn || HOTKEY_FUNCS[0].id;
+        } else if (hkDraftText) {
+            hkDraftText.value = rule.text || '';
+        }
+        hotkeyDraft = hotkeyDraft.filter((it) => it !== rule);
+        hkPersist();
+        hkRender();
+    }
+
+    function hkRender() {
+        if (!hotkeyListEl) return;
+        hotkeyListEl.innerHTML = '';
+        if (!hotkeyDraft.length) {
+            const empty = document.createElement('div');
+            empty.className = 'hk-empty';
+            empty.textContent = '还没有快捷键，在下面设置好后点「确定添加」。';
+            hotkeyListEl.appendChild(empty);
+            return;
+        }
+        hotkeyDraft.forEach((rule) => {
+            const item = document.createElement('div');
+            item.className = 'hk-item';
+
+            const line = document.createElement('div');
+            line.className = 'hk-line';
+
+            const chip = document.createElement('span');
+            chip.className = 'hk-combo';
+            chip.textContent = rule.combo || '未设置';
+            chip.title = '点击重新录制这个快捷键';
+            chip.tabIndex = 0;
+            chip.addEventListener('click', () => hkRecord(chip, (combo) => {
+                const dup = hotkeyDraft.find((it) => it !== rule && it.combo === combo);
+                if (dup) { showToast('⚠️ 该快捷键已被占用'); hkRender(); return; }
+                rule.combo = combo;
+                hkPersist();
+                hkRender();
+                showToast('✅ 已改为 ' + combo);
+            }));
+
+            const sum = document.createElement('span');
+            sum.className = 'hk-sum';
+            sum.textContent = hkSummaryText(rule);
+            sum.title = '点击载入编辑';
+            sum.addEventListener('click', () => hkEditRule(rule));
+
+            const del = document.createElement('button');
+            del.className = 'hk-del';
+            del.textContent = '删除';
+            del.addEventListener('click', () => {
+                hotkeyDraft = hotkeyDraft.filter((it) => it !== rule);
+                hkPersist();
+                hkRender();
+            });
+
+            line.appendChild(chip);
+            line.appendChild(sum);
+            line.appendChild(del);
+            item.appendChild(line);
+            hotkeyListEl.appendChild(item);
+        });
+    }
+
+    if (hkDraftCombo) {
+        hkDraftCombo.addEventListener('click', () => hkRecord(hkDraftCombo, (combo) => {
+            hkPendingCombo = combo;
+            hkDraftCombo.textContent = combo;
+        }));
+    }
+    if (hkDraftType) hkDraftType.addEventListener('change', hkSyncDraftType);
+
+    if (hkDraftOk) {
+        hkDraftOk.addEventListener('click', () => {
+            if (!hkPendingCombo) { showToast('⚠️ 先点左侧录制一个快捷键'); return; }
+            const type = hkDraftType && hkDraftType.value === 'toggle' ? 'toggle' : 'fill';
+            if (type === 'fill' && !(hkDraftText && hkDraftText.value.trim())) {
+                showToast('⚠️ 请填写要填充的内容');
+                return;
+            }
+            if (hotkeyDraft.some((it) => it.combo === hkPendingCombo)) {
+                showToast('⚠️ 该快捷键已被占用');
+                return;
+            }
+            hkSeq += 1;
+            hotkeyDraft.push({
+                id: 'hk' + Date.now().toString(36) + hkSeq,
+                type: type,
+                combo: hkPendingCombo,
+                text: type === 'fill' ? hkDraftText.value : '',
+                fn: type === 'toggle' ? ((hkDraftFn && hkDraftFn.value) || HOTKEY_FUNCS[0].id) : ''
+            });
+            hkPersist();
+            hkRender();
+            showToast('✅ 已添加 ' + hkPendingCombo);
+            hkResetDraft();
+        });
+    }
+
+    hkSyncDraftType();
+    try {
+        chrome.storage.local.get([HOTKEYS_KEY], (res) => {
+            const list = res && res[HOTKEYS_KEY];
+            hotkeyDraft = Array.isArray(list) ? list.map((it) => Object.assign({}, it)) : [];
+            hkRender();
+        });
+    } catch (e) { hkRender(); }
+
     navItems.forEach(item => {
         item.addEventListener('click', () => {
             navItems.forEach(i => i.classList.remove('active'));
             tabContents.forEach(c => c.classList.remove('active'));
             item.classList.add('active');
             shadow.getElementById(item.dataset.tab).classList.add('active');
+            syncNavIndicator();
             if (item.dataset.tab === 'tab-workshop') {
                 try { Workshop.onTabOpen(); } catch (e) { /* 工坊尚未挂载时忽略 */ }
             }
@@ -4745,6 +5811,7 @@ function createSettingsPanel() {
 
     function refreshPanelUI() {
         chrome.storage.local.get(null, (res) => {
+            applyPanelTheme(res.pickcatPanelTheme === 'minimal' ? 'minimal' : 'glass', res.pickcatPanelAccent === 'blue' ? 'blue' : 'red');
             if (res.pickcatBgBase64) {
                 bgInput.value = '已加载本地图片';
                 bgInput.disabled = true;
@@ -4988,6 +6055,7 @@ function createSettingsPanel() {
         const tab = shadow.getElementById('tab-summary');
         if (nav) nav.classList.add('active');
         if (tab) tab.classList.add('active');
+        syncNavIndicator();
     }
 
     function sumOpenMonth(monthKey, note) {
@@ -5941,7 +7009,7 @@ const Workshop = (function () {
     }
 
     function badgeOf(item) {
-        // 注意：这里刻意不出现「官方」二字。pickcat plus PRO 是第三方扩展，
+        // 注意：这里刻意不出现「官方」二字。pickcat PRO 是第三方扩展，
         // 在 PICKCAT 站内把「官方」等同于点猫官方，容易被读成冒充。
         if (item.verified === 'official') return '<span class="ws-badge">✅ 内置</span>';
         if (item.verified === 'reviewed') return '<span class="ws-badge">✅ 已审核</span>';
@@ -6149,7 +7217,7 @@ const Workshop = (function () {
         wrap.className = 'ws-modal ws-consent';
         wrap.innerHTML = `<div class="ws-modal-card" style="max-width:520px">
             <h3 class="ws-modal-title">⚠️ 用之前，请先看一眼</h3>
-            <p class="ws-modal-sub">创意工坊里的主题和插件，来自<b>第三方作者</b>，不是点猫官方出品，也不是 pickcat plus PRO 官方审核过的。请在理解下面几条之后再用。</p>
+            <p class="ws-modal-sub">创意工坊里的主题和插件，来自<b>第三方作者</b>，不是点猫官方出品，也不是 pickcat PRO 官方审核过的。请在理解下面几条之后再用。</p>
             <div class="ws-perm-list">
                 <div class="ws-perm"><span>📦</span><span class="ws-perm-txt"><b>主题是纯数据</b><br>只是背景图和几条设置，不执行任何代码，风险极低。</span></div>
                 <div class="ws-perm"><span>📜</span><span class="ws-perm-txt"><b>插件是会跑的代码</b><br>它跑在隔离开的沙盒里，看不到你的账号、Cookie 和输入框内容，也读不到网页。</span></div>
@@ -7254,10 +8322,10 @@ const Workshop = (function () {
                     // （以前这里写「加喵后缀需要重填」，但旧版 Pickcat-Plus 的键和新版同名同义，
                     //   背景/遮罩/指针全部自动继承；真正要重填的只有「独立的加喵插件」用户，
                     //   而那种用户是全新安装、storage 是空的，根本走不到这个分支，所以文案放在 README 里就好）
-                    show('⚡ pickcat plus PRO 已更新到 v' + ver + '：原来的设置都还在。新的「创意工坊」在侧栏第 4 个标签喵～');
+                    show('⚡ pickcat PRO 已更新到 v' + ver + '：原来的设置都还在。新的「创意工坊」在侧栏第 4 个标签喵～');
                 } else {
                     // 全新安装：欢迎一下
-                    show('🐾 欢迎使用 pickcat plus PRO v' + ver + '，点右边的小球开始折腾喵～');
+                    show('🐾 欢迎使用 pickcat PRO v' + ver + '，点右边的小球开始折腾喵～');
                 }
 
                 try {
@@ -7267,10 +8335,456 @@ const Workshop = (function () {
         } catch (e) { /* 上下文失效，忽略 */ }
     }, 3000);
 })();
+/* ===== 搜索页：关键词命中占比（饼图小窗） ===== */
+(function pickcatSearchStat() {
+    const BASE_KEY = 'pickcatSearchBase';
+    const BASE_TTL = 7 * 24 * 60 * 60 * 1000;
+    const COLOR = { topics: '#d7263d', works: '#2f6fed', users: '#eba234' };
+    const NAME = { topics: '帖子', works: '作品', users: '用户' };
 
+    let btnHost = null, btnRoot = null, btn = null;
+    let popHost = null, pop = null;
+    let open = false, inputEl = null, state = null, runId = 0, tickTimer = null;
+    let lastRect = null;
 
+    function esc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+            return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+        });
+    }
 
+    function api(path) {
+        return fetch('/api/v1' + path, {
+            credentials: 'same-origin',
+            headers: { accept: 'application/json' },
+            cache: 'no-store'
+        }).then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+        });
+    }
 
+    function readCount(j) {
+        const rc = j && j.resultCount;
+        if (!rc || typeof rc.value !== 'number') return { value: (j && j.items ? j.items.length : 0), exact: false };
+        return { value: rc.value, exact: rc.relation !== 'gte' };
+    }
 
+    async function countKeyword(q) {
+        const enc = encodeURIComponent(q);
+        const out = {
+            topics: { value: 0, exact: true },
+            works: { value: 0, exact: true },
+            users: { value: 0, exact: true }
+        };
+        await Promise.all([
+            api('/topics?limit=1&q=' + enc).then(function (j) { out.topics = readCount(j); }).catch(function () { out.topics = { value: 0, exact: false }; }),
+            api('/search/works?limit=1&q=' + enc).then(function (j) { out.works = readCount(j); }).catch(function () { out.works = { value: 0, exact: false }; }),
+            api('/search/users?limit=1&q=' + enc).then(function (j) { out.users = readCount(j); }).catch(function () { out.users = { value: 0, exact: false }; })
+        ]);
+        return out;
+    }
 
+    async function countSite(kind, onTick) {
+        const base = kind === 'works' ? '/works?limit=50' : '/topics?limit=50';
+        let cursor = null, total = 0, pages = 0;
+        for (;;) {
+            const path = base + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
+            const j = await api(path);
+            total += (j.items || []).length;
+            pages++;
+            if (onTick) onTick(kind, total, pages);
+            if (!j.pageInfo || !j.pageInfo.hasNextPage || !j.pageInfo.nextCursor) break;
+            cursor = j.pageInfo.nextCursor;
+            if (pages > 800) break;
+        }
+        return total;
+    }
 
+    function storageGet(key) {
+        return new Promise(function (res) {
+            try { chrome.storage.local.get([key], function (o) { res(o || {}); }); } catch (e) { res({}); }
+        });
+    }
+    function storageSet(obj) {
+        return new Promise(function (res) {
+            try { chrome.storage.local.set(obj, res); } catch (e) { res(); }
+        });
+    }
+
+    async function loadBase(kinds, onTick) {
+        const store = await storageGet(BASE_KEY);
+        const cache = store[BASE_KEY] || {};
+        const now = Date.now();
+        const out = { topics: 0, works: 0, at: 0 };
+        for (let i = 0; i < kinds.length; i++) {
+            const kind = kinds[i];
+            const fresh = cache[kind] && now - (cache[kind + 'At'] || 0) < BASE_TTL;
+            if (fresh) { out[kind] = cache[kind]; continue; }
+            const n = await countSite(kind, onTick);
+            cache[kind] = n;
+            cache[kind + 'At'] = Date.now();
+            await storageSet({ [BASE_KEY]: cache });
+            out[kind] = n;
+        }
+        out.topics = out.topics || cache.topics || 0;
+        out.works = out.works || cache.works || 0;
+        out.at = Math.max(cache.topicsAt || 0, cache.worksAt || 0);
+        return out;
+    }
+
+    function pct(n, d) {
+        if (!d) return '—';
+        const v = (n / d) * 100;
+        if (v > 0 && v < 0.01) return '<0.01%';
+        if (v >= 10) return v.toFixed(1) + '%';
+        return v.toFixed(2) + '%';
+    }
+
+    function pieSvg(items) {
+        const total = items.reduce(function (a, b) { return a + b.value; }, 0);
+        const R = 52, C = 2 * Math.PI * R;
+        let off = 0;
+        let arcs = '';
+        items.forEach(function (it) {
+            if (!it.value || !total) return;
+            const len = C * it.value / total;
+            arcs += '<circle cx="60" cy="60" r="' + R + '" fill="none" stroke="' + it.color + '" stroke-width="18" '
+                + 'stroke-dasharray="' + len + ' ' + (C - len) + '" stroke-dashoffset="' + (-off) + '" '
+                + 'transform="rotate(-90 60 60)"></circle>';
+            off += len;
+        });
+        if (!total) arcs = '<circle cx="60" cy="60" r="52" fill="none" stroke="rgba(140,145,155,0.22)" stroke-width="18"></circle>';
+        return '<svg viewBox="0 0 120 120" width="112" height="112">' + arcs
+            + '<text x="60" y="58" text-anchor="middle" font-size="22" font-weight="700" fill="currentColor">'
+            + (total || 0) + '</text>'
+            + '<text x="60" y="76" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.55">条命中</text>'
+            + '</svg>';
+    }
+
+    function render() {
+        if (!pop || !state) return;
+        const s = state;
+        pop.classList.toggle('dark', isDarkSite());
+        if (s.error) {
+            pop.innerHTML = '<div class="body"><div class="err">' + esc(s.error) + '</div></div>';
+            placePop();
+            return;
+        }
+        if (s.loading) {
+            pop.innerHTML = '<div class="body"><div class="loading">正在统计「' + esc(s.q) + '」…</div></div>';
+            placePop();
+            return;
+        }
+        const c = s.counts;
+        const items = [
+            { key: 'topics', value: c.topics.value, color: COLOR.topics },
+            { key: 'works', value: c.works.value, color: COLOR.works },
+            { key: 'users', value: c.users.value, color: COLOR.users }
+        ];
+        const total = items.reduce(function (a, b) { return a + b.value; }, 0);
+        const legend = items.map(function (it) {
+            return '<div class="lg"><span class="dot" style="background:' + it.color + '"></span>'
+                + '<span class="nm">' + NAME[it.key] + '</span>'
+                + '<span class="vl">' + it.value + '</span>'
+                + '<span class="pc">' + pct(it.value, total) + '</span></div>';
+        }).join('');
+
+        const base = s.base || {};
+        const rows = ['topics', 'works'].map(function (k) {
+            const num = c[k].value;
+            const den = base[k] || 0;
+            const w = den ? Math.min(100, (num / den) * 100) : 0;
+            return '<div class="br-row"><div class="br-top"><span>' + NAME[k] + '命中 ' + num + ' / 全站 '
+                + (den ? den.toLocaleString() : '统计中') + '</span><b>' + (den ? pct(num, den) : '…') + '</b></div>'
+                + '<div class="br"><i style="width:' + w.toFixed(2) + '%;background:' + COLOR[k] + '"></i></div></div>';
+        }).join('');
+
+        const userRow = '<div class="br-row"><div class="br-top"><span>用户命中 ' + c.users.value + ' / 全站 —</span><b>—</b></div>'
+            + '<div class="br"><i style="width:0"></i></div>'
+            + '<div class="note">站点未公开用户总量，用户命中只计入构成饼图</div></div>';
+
+        const progress = s.progress ? '<div class="note">' + esc(s.progress) + '</div>' : '';
+        const at = base.at ? new Date(base.at) : null;
+        const stamp = at ? ('全站基数更新于 ' + (at.getMonth() + 1) + '月' + at.getDate() + '日') : '';
+
+        pop.innerHTML = ''
+            + '<div class="hd"><span class="kw">「' + esc(s.q) + '」</span>'
+            + '<button class="x" type="button" aria-label="关闭">×</button></div>'
+            + '<div class="sub">全站共命中 <b>' + total + '</b> 条' + (s.exactAll ? '' : '（部分为下限）') + '</div>'
+            + '<div class="pie">' + pieSvg(items) + '<div class="lg-wrap">' + legend + '</div></div>'
+            + '<div class="hr"></div>'
+            + '<div class="sec">占全站比例</div>'
+            + rows + userRow + progress
+            + '<div class="foot">' + stamp + '<button class="re" type="button">重新统计</button></div>';
+
+        const x = pop.querySelector('.x');
+        if (x) x.addEventListener('click', function () { toggle(false); });
+        const re = pop.querySelector('.re');
+        if (re) re.addEventListener('click', function () {
+            chrome.storage.local.remove(BASE_KEY, function () { start(s.q); });
+        });
+        pop.style.display = 'block';
+        placePop();
+    }
+
+    async function start(q) {
+        const my = ++runId;
+        state = { q: q, loading: true };
+        render();
+        let counts;
+        try {
+            counts = await countKeyword(q);
+        } catch (e) {
+            if (my !== runId) return;
+            state = { q: q, error: '统计失败：' + (e && e.message || e) };
+            render();
+            return;
+        }
+        if (my !== runId) return;
+        const exactAll = counts.topics.exact && counts.works.exact && counts.users.exact;
+        state = { q: q, counts: counts, exactAll: exactAll, base: {} };
+        render();
+
+        const kinds = [];
+        if (counts.topics.value > 0) kinds.push('topics');
+        if (counts.works.value > 0) kinds.push('works');
+        if (!kinds.length) return;
+        let lastPaint = 0;
+        try {
+            const base = await loadBase(kinds, function (kind, n, pages) {
+                if (my !== runId || !state) return;
+                const now = Date.now();
+                if (now - lastPaint < 700) return;
+                lastPaint = now;
+                state.progress = '正在统计全站基数：' + NAME[kind] + '已扫描 ' + pages + ' 页 / ' + n + ' 条';
+                render();
+            });
+            if (my !== runId || !state) return;
+            state.base = base;
+            state.progress = '';
+            render();
+        } catch (e) {
+            if (my !== runId) return;
+            state.progress = '全站基数统计失败：' + (e && e.message || e);
+            render();
+        }
+    }
+
+    function currentKeyword() {
+        const fromUrl = new URLSearchParams(location.search).get('q');
+        if (fromUrl && fromUrl.trim()) return fromUrl.trim();
+        if (inputEl && inputEl.value && inputEl.value.trim()) return inputEl.value.trim();
+        return '';
+    }
+
+    function isDarkSite() {
+        const de = document.documentElement;
+        const flag = (de.getAttribute('data-color-mode') || de.getAttribute('data-theme') || '').toLowerCase();
+        if (flag === 'dark') return true;
+        if (flag === 'light') return false;
+        return de.classList.contains('dark');
+    }
+
+    function placePop() {
+        if (!pop || !popHost) return;
+        let r = null;
+        if (btn && btnHost && btnHost.style.display !== 'none') {
+            const b = btn.getBoundingClientRect();
+            if (b.width) r = { right: b.right, top: b.top, bottom: b.bottom };
+        }
+        if (!r) r = lastRect;
+        if (!r) return;
+        const w = 320;
+        let left = r.right - w;
+        if (left < 10) left = 10;
+        if (left + w > window.innerWidth - 10) left = window.innerWidth - w - 10;
+        pop.style.left = Math.round(left) + 'px';
+        pop.style.top = Math.round(r.bottom + 10) + 'px';
+        pop.style.width = w + 'px';
+        if (pop.offsetHeight && r.bottom + 10 + pop.offsetHeight > window.innerHeight - 10) {
+            pop.style.top = Math.max(10, Math.round(r.top - pop.offsetHeight - 10)) + 'px';
+        }
+    }
+
+    function toggle(force) {
+        const next = typeof force === 'boolean' ? force : !open;
+        open = next;
+        if (!pop) buildPop();
+        pop.style.display = open ? 'block' : 'none';
+        if (open) {
+            const q = currentKeyword();
+            if (!q) {
+                pop.innerHTML = '<div class="body"><div class="err">搜索框是空的，先搜点什么吧</div></div>';
+                placePop();
+                return;
+            }
+            if (!state || state.q !== q) start(q);
+            else render();
+            placePop();
+        }
+    }
+
+    function buildButton() {
+        btnHost = document.createElement('div');
+        btnHost.id = 'pickcat-search-stat';
+        btnHost.style.cssText = 'position:absolute;right:8px;top:50%;transform:translateY(-50%);z-index:30;display:none;';
+        btnRoot = btnHost.attachShadow({ mode: 'open' });
+        btnRoot.innerHTML = ''
+            + '<style>'
+            + ':host{all:initial}'
+            + '*{box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}'
+            + '.btn{width:26px;height:26px;border-radius:8px;border:1px solid rgba(140,145,155,0.26);'
+            + 'background:rgba(255,255,255,0.72);color:#6b7078;display:flex;align-items:center;justify-content:center;'
+            + 'cursor:pointer;padding:0;backdrop-filter:blur(6px);transition:background .18s,color .18s,border-color .18s}'
+            + '.btn:hover{color:#d7263d;border-color:rgba(215,38,61,0.4);background:rgba(255,255,255,0.92)}'
+            + '</style>'
+            + '<button class="btn" type="button" aria-label="关键词命中占比" title="关键词命中占比">'
+            + '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9">'
+            + '<path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M12 3v9h9" stroke-linejoin="round"/></svg>'
+            + '</button>';
+        btn = btnRoot.querySelector('.btn');
+        btn.addEventListener('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            toggle();
+        });
+        // 只拦捕获阶段的下压事件，避免站点「点击外部收起」；click 在冒泡阶段拦，别挡住按钮自己的监听
+        ['pointerdown', 'mousedown', 'mouseup'].forEach(function (t) {
+            btnHost.addEventListener(t, function (e) { e.stopPropagation(); }, true);
+            btnHost.addEventListener(t, function (e) { e.stopPropagation(); });
+        });
+        btnHost.addEventListener('mousedown', function (e) { e.preventDefault(); }, true);
+        btnHost.addEventListener('click', function (e) { e.stopPropagation(); });
+    }
+
+    function buildPop() {
+        if (popHost) return;
+        popHost = document.createElement('div');
+        popHost.id = 'pickcat-search-stat-pop';
+        popHost.style.cssText = 'position:fixed;left:0;top:0;z-index:2147482000;';
+        const sh = popHost.attachShadow({ mode: 'open' });
+        sh.innerHTML = ''
+            + '<style>'
+            + ':host{all:initial}'
+            + '*{box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}'
+            + '.pop{position:fixed;display:none;width:320px;padding:14px 14px 10px;border-radius:14px;'
+            + 'background:rgba(255,255,255,0.96);border:1px solid rgba(140,145,155,0.22);'
+            + 'box-shadow:0 18px 44px rgba(15,20,40,0.18);color:#17181c;backdrop-filter:blur(18px);}'
+            + '.hd{display:flex;align-items:center;justify-content:space-between;gap:8px}'
+            + '.kw{font-size:14px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+            + '.x{border:none;background:transparent;font-size:17px;line-height:1;color:#9aa0a8;cursor:pointer;padding:0 4px}'
+            + '.x:hover{color:#d7263d}'
+            + '.sub{font-size:11.5px;color:#8b8f99;margin-top:4px}'
+            + '.sub b{color:#17181c}'
+            + '.pie{display:flex;align-items:center;gap:12px;margin:10px 0 4px;color:#17181c}'
+            + '.lg-wrap{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}'
+            + '.lg{display:flex;align-items:center;gap:6px;font-size:11.5px}'
+            + '.dot{width:8px;height:8px;border-radius:2px;flex:none}'
+            + '.nm{color:#5a5f68}'
+            + '.vl{margin-left:auto;font-weight:700}'
+            + '.pc{width:52px;text-align:right;color:#8b8f99}'
+            + '.hr{height:1px;background:rgba(140,145,155,0.18);margin:10px 0}'
+            + '.sec{font-size:11px;font-weight:700;color:#8b8f99;letter-spacing:.5px;margin-bottom:8px}'
+            + '.br-row{margin-bottom:9px}'
+            + '.br-top{display:flex;justify-content:space-between;align-items:baseline;font-size:11.5px;color:#5a5f68;margin-bottom:4px}'
+            + '.br-top b{font-size:12.5px;color:#17181c}'
+            + '.br{height:5px;border-radius:3px;background:rgba(140,145,155,0.16);overflow:hidden}'
+            + '.br i{display:block;height:100%;border-radius:3px}'
+            + '.note{font-size:10.5px;color:#9aa0a8;line-height:1.5;margin-top:3px}'
+            + '.foot{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:10.5px;color:#9aa0a8;'
+            + 'margin-top:6px;padding-top:8px;border-top:1px solid rgba(140,145,155,0.14)}'
+            + '.re{border:none;background:transparent;color:#d7263d;font-size:10.5px;cursor:pointer;padding:0}'
+            + '.loading,.err{font-size:12px;color:#5a5f68;padding:10px 2px}'
+            + '.err{color:#c62828}'
+            + '.body{padding:2px 0}'
+            + '.pop.dark{background:rgba(24,26,32,0.96);border-color:rgba(255,255,255,0.12);color:#f2f3f5;'
+            + 'box-shadow:0 18px 44px rgba(0,0,0,0.5)}'
+            + '.pop.dark .kw,.pop.dark .sub b,.pop.dark .vl,.pop.dark .br-top b{color:#f2f3f5}'
+            + '.pop.dark .sub,.pop.dark .nm,.pop.dark .pc,.pop.dark .br-top,.pop.dark .sec,.pop.dark .foot,.pop.dark .note{color:#9aa0a8}'
+            + '.pop.dark .hr{background:rgba(255,255,255,0.12)}'
+            + '.pop.dark .foot{border-top-color:rgba(255,255,255,0.12)}'
+            + '.pop.dark .br{background:rgba(255,255,255,0.14)}'
+            + '</style>'
+            + '<div class="pop"></div>';
+        pop = sh.querySelector('.pop');
+        document.documentElement.appendChild(popHost);
+        popHost.addEventListener('click', function (e) { e.stopPropagation(); });
+        popHost.addEventListener('mousedown', function (e) { e.preventDefault(); });
+        document.addEventListener('click', function (e) {
+            if (!open) return;
+            const path = e.composedPath ? e.composedPath() : [];
+            if (path.indexOf(popHost) >= 0 || (btnHost && path.indexOf(btnHost) >= 0)) return;
+            toggle(false);
+        }, true);
+        document.addEventListener('keydown', function (e) {
+            if (open && e.key === 'Escape') toggle(false);
+        }, true);
+        window.addEventListener('resize', function () { if (open) placePop(); });
+        window.addEventListener('scroll', function () { if (open) placePop(); }, true);
+    }
+
+    function findInput() {
+        const list = Array.prototype.slice.call(document.querySelectorAll('input'));
+        const main = document.querySelector('main,[role="main"],#main-content');
+        const hit = list.filter(function (el) {
+            if (el.disabled || el.readOnly) return false;
+            const r = el.getBoundingClientRect();
+            if (r.width < 60 || r.height < 16) return false;
+            if (el.type === 'search') return true;
+            if (/搜索|search/i.test(el.getAttribute('placeholder') || '')) return true;
+            const p = el.parentElement;
+            return !!(p && /search/i.test((p.className || '') + ' ' + (p.id || '')));
+        }).map(function (el) {
+            const r = el.getBoundingClientRect();
+            let score = r.width;
+            if (main && main.contains(el)) score += 4000;
+            return { el: el, score: score };
+        });
+        hit.sort(function (a, b) { return b.score - a.score; });
+        return hit.length ? hit[0].el : null;
+    }
+
+    function mountButton() {
+        if (!inputEl) return;
+        const parent = inputEl.parentElement;
+        if (!parent) { if (btnHost) btnHost.style.display = 'none'; return; }
+        if (!btnHost) buildButton();
+        if (btnHost.parentElement !== parent) {
+            if (getComputedStyle(parent).position === 'static') parent.style.position = 'relative';
+            parent.appendChild(btnHost);
+        }
+        const r = inputEl.getBoundingClientRect();
+        if (r.width >= 60 && r.height >= 16) {
+            lastRect = { right: r.right, top: r.top, bottom: r.bottom, height: r.height };
+        }
+        btnHost.style.display = (open || currentKeyword()) ? 'flex' : 'none';
+    }
+
+    function cleanup() {
+        runId++;
+        if (btnHost) { btnHost.remove(); btnHost = null; btnRoot = null; btn = null; }
+        if (popHost) { popHost.remove(); popHost = null; pop = null; }
+        open = false;
+        inputEl = null;
+        state = null;
+        lastRect = null;
+    }
+
+    function tick() {
+        if (location.pathname.indexOf('/search') !== 0) {
+            if (btnHost || popHost) cleanup();
+            return;
+        }
+        const el = findInput();
+        if (!el) { if (btnHost) btnHost.style.display = 'none'; return; }
+        if (el !== inputEl) inputEl = el;
+        mountButton();
+        if (open) placePop();
+    }
+
+    if (tickTimer) clearInterval(tickTimer);
+    tickTimer = setInterval(tick, 400);
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', tick);
+    else tick();
+})();

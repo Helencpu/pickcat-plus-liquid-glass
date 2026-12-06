@@ -63,7 +63,7 @@
 
     const STEPS = [
         {
-            title: '扩展安装成功！欢迎使用 pickcat plus PRO 喵~',
+            title: '扩展安装成功！欢迎使用 pickcat PRO 喵~',
             body: '这是一个非官方的社区增强扩展：液态玻璃界面、顶部栏小组件、帖子浮窗、站点 Logo 替换都在里面。整段引导大约 1 分钟，随时可以跳过。',
             center: true
         },
@@ -168,7 +168,7 @@
   <div class="glow" id="obGlow"></div>
   <div class="hole-ring" id="obRing"></div>
   <div class="card" id="obCard">
-    <div class="kicker" id="obKicker">PICKCAT PLUS PRO</div>
+    <div class="kicker" id="obKicker">pickcat PRO</div>
     <h3 class="title" id="obTitle"></h3>
     <p class="body" id="obBody"></p>
     <div class="stage-wrap" id="obStageWrap"><div class="stage"><canvas id="obCanvas"></canvas></div></div>
