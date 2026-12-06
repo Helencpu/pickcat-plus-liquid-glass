@@ -1,6 +1,6 @@
 # 🐾 pickcat PRO
 
-![Version](https://img.shields.io/badge/Version-v1.3.4-blue.svg)
+![Version](https://img.shields.io/badge/Version-v1.3.6-blue.svg)
 ![Manifest](https://img.shields.io/badge/Manifest-V3-purple.svg)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
 ![Build](https://img.shields.io/badge/build-none-lightgrey.svg)
@@ -174,6 +174,21 @@ v2.1.0 改了目录结构（新增 `sandbox.html` / `sandbox.js` / `workshop/`�
 
 ## 📝 更新日志
 
+### v1.3.6
+
+- ✍️ **新增发帖富文本编辑器**（`/forum/editor`）：用自建工具栏替换站点原生工具栏，像 Word 一样插一级到四级标题、加粗/斜体/删除线/下划线、文字颜色与高亮、对齐、有序/无序/任务列表、引用、行内代码与代码块、表格、分割线、链接、图片、作品、B 站视频、表情、公式、查找替换、全屏。编辑区里 Markdown 实时渲染成看得见的样子，提交前自动写回标准 Markdown 给站点。
+- 🧷 工具栏**单行铺开**（不换行，窄屏横向滚动，全屏按钮吸附右缘），**往下滚时自动吸在顶栏下方常驻**，回滚到原位再归位；没有多余的模式切换，界面固定为所见即所得。
+- ⌨️ **源码预览**：按 `Ctrl + 空格`（或 `Ctrl + `、`Ctrl + Shift + 空格`）临时看 / 改 Markdown，松手回到富文本并写回改动（部分输入法会占用 Ctrl+空格，这时用 `Ctrl + ` 或点标题右侧胶囊、面板右上角 `</>`）。
+- 🖍 **背景高亮改成开关式**：和加粗一样按一下进入高亮状态、按钮亮起，接着敲的字自带底色；再按一下取消，右键 / `Shift + 点击` 换颜色。
+- 🗂 **模板库 / 草稿箱**移到站点「发布」按钮正下方，两个按钮等分宽度、整行与发布按钮同宽。
+- 💾 **离开自动存草稿**：在编辑页点标题 / 返回 / 取消、站内跳走或直接关标签页时，只要正文有改动就自动存一条「自动草稿」进草稿箱（同一条滚动更新，不刷屏），下次打开编辑页会提示。
+- 🎵 **网易云音乐**：工具栏「插入」里新增 ♫ 按钮，粘贴歌曲链接或 ID 即可，按站点官方格式（整行裸链接）提交后自动变成播放器；直接在编辑区粘贴 `music.163.com` 链接也会被识别成音乐块。
+- 🐱 **适配站点新品牌区**：站点把左上角 logo 换成了「猫头标 + PICKCAT 字标」两张图（`pickcat-header-mark.png` / `pickcat-wordmark.svg`），旧选择器只认 `pickcat-logo` 单图，导致「站点 Logo 替换」失效。现在：
+  - 默认显示站点新版 logo（首次升级会自动关掉「启用 Logo 替换」，已填的图片保留）；
+  - 品牌区查找四级兜底（`aria-label` → 页头无文字首页链接 → 品牌图往上找 `<a>` → 扩展顶栏内链接），站点再改版也不至于一个都找不到；
+  - 开启替换时把整块品牌区换成你的图，亮/暗各用各的，关掉开关原样还原。
+- 🏷 版本号 1.3.6。
+
 ### v1.3.4
 
 - 🧩 **新增「扩展包」**：像插件商城一样按需下载功能包，装完即生效，主体包体保持小体积；已装列表可随时卸载，也能「导入本地包」离线安装。
@@ -285,6 +300,7 @@ v2.1.0 改了目录结构（新增 `sandbox.html` / `sandbox.js` / `workshop/`�
 PICKCAT-Plus/
 ├── manifest.json                     # 扩展配置（MV3）
 ├── content.js                        # 核心：设置面板 / 背景 / 指针 / 布局 / 加喵 / 工坊 UI
+├── editor/content.js                 # 发帖富文本编辑器（Markdown 实时渲染 + 自建工具栏）
 ├── background.js                     # 唯一网络出口（插件联网只能走这里）
 ├── sandbox.html                      # 插件沙盒页（隔离环境，CSP 物理断网）
 ├── sandbox.js                        # 沙盒中继：RPC、API 注入、Worker 看门狗
@@ -336,6 +352,7 @@ PICKCAT-Plus/
 
 - **Helen.S** —— 万圣夜惊魂主题（[原仓库](https://github.com/Helencpu/pickcat-plus-halloween)）。明月、蝙蝠、幽灵全部是他用内联 SVG 手画的，零外链。
 - **[pickcat-miao](https://github.com/lszh2012/pickcat-miao)** —— 「自动加喵」的前身，一个独立的小扩展。v2.1.0 把它的逻辑收编进了本扩展，现在不用装两个了。
+- **[PICKCAT Plus Pro Max](https://github.com/lszh2012)** —— 发帖富文本编辑器模块（`editor/content.js`）移植自该扩展，MIT 许可，版权归 lszh2012 所有；本扩展在其基础上改了默认开关、字体来源，并补了网易云音乐、包体积裁剪与站点样式对齐。
 - 以及所有愿意折腾的 PICKCAT 社区成员。
 
 ---

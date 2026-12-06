@@ -318,39 +318,82 @@ function compressImageFile(file, maxWidth, cb) {
     reader.readAsDataURL(file);
 }
 
-// 替换站点左上角 PICKCAT logo：支持明暗两套（站点亮/暗是两张 <img>）
-// SPA 会随路由/主题重渲，observer 每轮都重新扫一遍；原 src 存在属性里以便还原
+// 替换站点左上角 PICKCAT logo。
+// 站点新版品牌区是「猫头标 + PICKCAT 字标」两张 <img>（pickcat-header-mark.png / pickcat-wordmark.svg），
+// 旧版是单张 pickcat-logo 图，所以这里两种都认：
+//   1) 旧版单图：直接换 src，原 src 存储在属性里以便还原；
+//   2) 新版品牌区：整块换成一张自定义图（其余子节点用 CSS 隐藏），关闭后原样还原。
+// SPA 会随路由 / 主题重渲染，observer 每轮都重新扫一遍。
+const BRAND_LOGO_ATTR = 'data-pickcat-brand';
+const BRAND_LOGO_IMG = 'data-pickcat-logo';
+
+function logoStyleNode() {
+    let st = document.getElementById('pickcat-logo-style');
+    if (!st) {
+        st = document.createElement('style');
+        st.id = 'pickcat-logo-style';
+        (document.head || document.documentElement).appendChild(st);
+    }
+    const css = 'img[' + BRAND_LOGO_IMG + ']{object-fit:contain !important;}' +
+        'a[' + BRAND_LOGO_ATTR + '="1"] > :not(img[' + BRAND_LOGO_IMG + ']){display:none !important;}';
+    if (st.textContent !== css) st.textContent = css;
+    return st;
+}
+
+/**
+ * 找站点品牌链接（页头 / 扩展顶栏里的那个）。站点改版很频繁，单靠 aria-label 容易失手，
+ * 因此按可信度逐级兜底：
+ *   1) aria-label="PICKCAT 首页"
+ *   2) 页头里第一个「指向 /、不含文字、内部有 img/svg」的链接
+ *   3) 页头里的站点品牌图（/images/brand/* 或旧 pickcat-logo）往上找最近的 <a>
+ *   4) 已经搬进扩展顶栏的首页链接
+ */
+function brandAnchors() {
+    const set = new Set();
+    const add = (el) => { if (el && el.tagName === 'A') set.add(el); };
+
+    document.querySelectorAll('a[aria-label="PICKCAT 首页"]').forEach(add);
+
+    document.querySelectorAll('header a[href="/"], #pickcat-pro-bar a[href="/"]').forEach((a) => {
+        if ((a.textContent || '').trim()) return;
+        if (a.querySelector('img, svg')) add(a);
+    });
+
+    document.querySelectorAll(
+        'img[src*="/images/brand/"], img[src*="pickcat-logo"], img[src*="pickcat-header-mark"], img[src*="pickcat-wordmark"]'
+    ).forEach((img) => {
+        const a = img.closest('a');
+        if (!a) return;
+        if (!a.closest('header') && !a.closest('#pickcat-pro-bar')) return;
+        add(a);
+    });
+
+    return Array.from(set);
+}
+
 function applyLogo() {
-    const SEL = 'a[href="/"] img[src*="pickcat-logo"], img[src*="pickcat-logo"]';
-    const OWN = 'img[data-pickcat-logo]';
     const pair = (config.logoOn === false) ? { light: '', dark: '' } : logoPair();
     const L = (pair.light && String(pair.light).trim()) || '';
     const D = (pair.dark && String(pair.dark).trim()) || '';
-    const styleEl = document.getElementById('pickcat-logo-style');
+    const any = L || D;
+    const want = isDarkMode() ? (D || L) : (L || D);
 
-    if (!L && !D) {
-        if (styleEl) styleEl.remove();
-        document.querySelectorAll(SEL + ', ' + OWN).forEach((img) => {
+    // —— 旧版单张 logo 图 ——
+    const OLD_SEL = 'a[href="/"] img[src*="pickcat-logo"], img[src*="pickcat-logo"]';
+    document.querySelectorAll(OLD_SEL + ', img[' + BRAND_LOGO_IMG + ']').forEach((img) => {
+        if (img.closest('a[' + BRAND_LOGO_ATTR + '="1"]')) return;   // 新版品牌区里的自绘图不在这里处理
+        if (!any) {
             const orig = img.getAttribute('data-pickcat-orig-src');
-            if (orig === null) return;
-            img.setAttribute('src', orig);
-            img.removeAttribute('data-pickcat-orig-src');
-            img.removeAttribute('data-pickcat-logo');
-            img.style.objectFit = '';
-        });
-        return;
-    }
-
-    if (!styleEl) {
-        const st = document.createElement('style');
-        st.id = 'pickcat-logo-style';
-        st.textContent = 'a[href="/"] img[src*="pickcat-logo"], img[data-pickcat-logo] { object-fit: contain !important; }';
-        (document.head || document.documentElement).appendChild(st);
-    }
-
-    document.querySelectorAll(SEL + ', ' + OWN).forEach((img) => {
+            if (orig !== null) {
+                img.setAttribute('src', orig);
+                img.removeAttribute('data-pickcat-orig-src');
+                img.removeAttribute(BRAND_LOGO_IMG);
+                img.style.objectFit = '';
+            }
+            return;
+        }
         if (!img.hasAttribute('data-pickcat-orig-src')) img.setAttribute('data-pickcat-orig-src', img.getAttribute('src') || '');
-        img.setAttribute('data-pickcat-logo', '1');
+        img.setAttribute(BRAND_LOGO_IMG, '1');
         const orig = String(img.getAttribute('data-pickcat-orig-src') || '').toLowerCase();
         const wantDark = orig.indexOf('dark') >= 0 && orig.indexOf('light') < 0;
         const v = wantDark ? (D || L) : (L || D);
@@ -361,6 +404,30 @@ function applyLogo() {
         }
         img.style.objectFit = 'contain';
     });
+
+    // —— 新版品牌区：整块替换 ——
+    brandAnchors().forEach((anchor) => {
+        if (!any) {
+            anchor.removeAttribute(BRAND_LOGO_ATTR);
+            const own = anchor.querySelector('img[' + BRAND_LOGO_IMG + ']');
+            if (own) own.remove();
+            return;
+        }
+        anchor.setAttribute(BRAND_LOGO_ATTR, '1');
+        let own = anchor.querySelector('img[' + BRAND_LOGO_IMG + ']');
+        if (!own) {
+            own = document.createElement('img');
+            own.setAttribute(BRAND_LOGO_IMG, '1');
+            own.setAttribute('alt', '');
+            own.style.cssText = 'height:32px;width:auto;max-width:180px;max-height:32px;object-fit:contain;display:block;';
+            anchor.appendChild(own);
+        }
+        if (want && own.getAttribute('src') !== want) own.setAttribute('src', want);
+    });
+
+    const st = document.getElementById('pickcat-logo-style');
+    if (!any) { if (st) st.remove(); return; }
+    logoStyleNode();
 }
 
 // 全站磨砂玻璃：整站背景光感 + 卡片/头部玻璃化 + 入场与悬停动效
@@ -4181,6 +4248,8 @@ let packIndex = null;
 let packIndexAt = 0;
 let packUI = null;
 let packActiveFont = null;
+let packQuery = '';
+let packTag = 'all';
 
 function packStore(keys) {
     return new Promise(function (r) {
@@ -4372,41 +4441,68 @@ function packSyncFontSelect() {
     }
 }
 
+function packMatches(it) {
+    if (!it || !it.id) return false;
+    if (packTag === 'installed') {
+        if (!(packInstalled && packInstalled[it.id])) return false;
+    } else if (packTag && packTag !== 'all') {
+        if ((it.tags || []).indexOf(packTag) < 0) return false;
+    }
+    if (!packQuery) return true;
+    const hay = ((it.name || '') + ' ' + (it.desc || '') + ' ' + (it.tags || []).join(' ') + ' ' + (it.author || '')).toLowerCase();
+    return hay.indexOf(packQuery) >= 0;
+}
+
+function packChipsRender() {
+    if (!packUI || !packUI.chips) return;
+    const tags = [];
+    ((packIndex && packIndex.packs) || []).forEach(function (p) {
+        (p.tags || []).forEach(function (t) {
+            if (t && tags.indexOf(t) < 0) tags.push(t);
+        });
+    });
+    let html = '<div class="ws-chip' + (packTag === 'all' ? ' active' : '') + '" data-tag="all">全部</div>';
+    tags.slice(0, 8).forEach(function (t) {
+        html += '<div class="ws-chip' + (packTag === t ? ' active' : '') + '" data-tag="' + packEsc(t) + '">' + packEsc(t) + '</div>';
+    });
+    html += '<div class="ws-chip' + (packTag === 'installed' ? ' active' : '') + '" data-tag="installed">已安装</div>';
+    packUI.chips.innerHTML = html;
+}
+
+// 卡片沿用创意工坊那套 .ws-card 结构，视觉和交互直接对齐
+function packCard(it) {
+    const has = !!(packInstalled && packInstalled[it.id]);
+    const tags = (it.tags || []).slice(0, 4).map(function (t) {
+        return '<span class="pack-tag">' + packEsc(t) + '</span>';
+    }).join('');
+    return '<div class="ws-card" data-pack="' + packEsc(it.id) + '">' +
+        '<div class="ws-card-head">' +
+            '<span class="ws-emoji">' + packEsc(it.emoji || '📦') + '</span>' +
+            '<span class="ws-name">' + packEsc(it.name || it.id) + '</span>' +
+            (has ? '<span class="ws-badge">已安装</span>' : '<span class="ws-badge pack-ver">v' + packEsc(it.version || '1.0.0') + '</span>') +
+        '</div>' +
+        '<div class="ws-author">by ' + packEsc(it.author || '匿名') + (it.size ? ' · ' + packEsc(it.size) : '') + '</div>' +
+        '<div class="pack-desc">' + packEsc(it.desc || '') + '</div>' +
+        '<div class="ws-tags">' + tags + '</div>' +
+        '<div class="ws-actions">' +
+            (has
+                ? '<button class="ws-btn" data-act="uninstall" data-pack="' + packEsc(it.id) + '">卸载</button>'
+                : '<button class="ws-btn primary" data-act="install" data-pack="' + packEsc(it.id) + '">安装</button>') +
+        '</div>' +
+    '</div>';
+}
+
 function packRender() {
     if (!packUI) return;
-    const cat = (packIndex && Array.isArray(packIndex.packs)) ? packIndex.packs : [];
-    const html = cat.map(function (it) {
-        if (!it || !it.id) return '';
-        const has = !!(packInstalled && packInstalled[it.id]);
-        const fonts = has && packInstalled[it.id].fonts ? packInstalled[it.id].fonts.length : 0;
-        return '<div class="pack-item">' +
-            '<div class="pack-ico">' + (it.type === 'font' ? '🔤' : '📦') + '</div>' +
-            '<div class="pack-info">' +
-                '<div class="pack-name">' + packEsc(it.name || it.id) +
-                    '<span class="pack-badge">v' + packEsc(it.version || '1.0.0') + '</span>' +
-                    (has ? '<span class="pack-badge ok">已安装</span>' : '') +
-                '</div>' +
-                '<div class="pack-meta">' + packEsc(it.size || '') + (has && fonts ? ' · 提供 ' + fonts + ' 种字体' : '') + '</div>' +
-                '<div class="pack-desc">' + packEsc(it.desc || '') + '</div>' +
-            '</div>' +
-            '<button class="pack-btn" data-act="' + (has ? 'uninstall' : 'install') + '" data-pack="' + packEsc(it.id) + '">' + (has ? '卸载' : '安装') + '</button>' +
-        '</div>';
-    }).join('');
-    packUI.storeList.innerHTML = html || '<div class="pack-empty">列表为空，点「刷新列表」再试一次</div>';
-
-    const iHtml = Object.keys(packInstalled || {}).map(function (pid) {
-        const p = packInstalled[pid];
-        return '<div class="pack-item">' +
-            '<div class="pack-ico">🔤</div>' +
-            '<div class="pack-info">' +
-                '<div class="pack-name">' + packEsc(p.name) + '<span class="pack-badge ok">已安装</span></div>' +
-                '<div class="pack-meta">v' + packEsc(p.version) + ' · ' + (p.fonts || []).map(function (f) { return f.name; }).join(' / ') + '</div>' +
-            '</div>' +
-            '<button class="pack-btn" data-act="uninstall" data-pack="' + packEsc(pid) + '">卸载</button>' +
-        '</div>';
-    }).join('');
-    packUI.installedList.innerHTML = iHtml || '<div class="pack-empty">还没有装拓展包</div>';
-
+    packChipsRender();
+    const list = ((packIndex && Array.isArray(packIndex.packs)) ? packIndex.packs : []).filter(packMatches);
+    if (!list.length) {
+        packUI.storeList.innerHTML = packTag === 'installed'
+            ? '<div class="ws-empty">还没有装拓展包<br>回到「全部」挑一个装上</div>'
+            : '<div class="ws-empty">没有找到匹配的拓展包<br>换个关键词，或点「🌐 同步」重新拉取清单</div>';
+    } else {
+        packUI.storeList.innerHTML = list.map(packCard).join('');
+    }
     packSyncFontSelect();
 }
 
@@ -4434,6 +4530,12 @@ async function packUninstall(id) {
     packRender();
 }
 
+function packStatusSummary() {
+    const total = ((packIndex && packIndex.packs) || []).length;
+    const inst = Object.keys(packInstalled || {}).length;
+    packStatus('共 ' + total + ' 个拓展包 · 已装 ' + inst + (packIndex && packIndex.updated ? ' · 更新于 ' + packIndex.updated : ''));
+}
+
 async function packLoadIndex() {
     packStatus('正在连接拓展包源…');
     try {
@@ -4441,9 +4543,9 @@ async function packLoadIndex() {
         if (!idx || !Array.isArray(idx.packs)) throw new Error('列表格式不对');
         packIndex = idx;
         packIndexAt = Date.now();
-        packStatus('共 ' + idx.packs.length + ' 个拓展包' + (idx.updated ? ' · 更新于 ' + idx.updated : ''));
+        packStatusSummary();
     } catch (e) {
-        packStatus('连接失败：' + ((e && e.message) || '未知错误') + '，可稍后点「刷新列表」');
+        packStatus('连接失败：' + ((e && e.message) || '未知错误') + '，可稍后点「🌐 同步」');
     }
     packRender();
 }
@@ -4454,7 +4556,8 @@ function packMount(shadow) {
     packUI = {
         shadow: shadow,
         storeList: storeList,
-        installedList: shadow.getElementById('packInstalledList'),
+        chips: shadow.getElementById('packChips'),
+        search: shadow.getElementById('packSearch'),
         status: shadow.getElementById('packStatus'),
         select: shadow.getElementById('fontSelect'),
         hint: shadow.getElementById('fontHint')
@@ -4472,7 +4575,7 @@ function packMount(shadow) {
         }
         packRender();
         if (packIndex && Date.now() - packIndexAt < 10 * 60 * 1000) {
-            packStatus('共 ' + ((packIndex.packs || []).length) + ' 个拓展包' + (packIndex.updated ? ' · 更新于 ' + packIndex.updated : ''));
+            packStatusSummary();
         } else {
             packLoadIndex();
         }
@@ -4509,8 +4612,11 @@ function packMount(shadow) {
 
     storeList.addEventListener('click', function (e) {
         const btn = e.target && e.target.closest ? e.target.closest('[data-act]') : null;
-        if (!btn || btn.getAttribute('data-act') !== 'install') return;
+        if (!btn) return;
+        const act = btn.getAttribute('data-act');
         const id = btn.getAttribute('data-pack');
+        if (act === 'uninstall') { packUninstall(id); return; }
+        if (act !== 'install') return;
         const meta = ((packIndex && packIndex.packs) || []).filter(function (x) { return x && x.id === id; })[0];
         if (!meta) return;
         btn.disabled = true;
@@ -4522,11 +4628,21 @@ function packMount(shadow) {
         });
     });
 
-    packUI.installedList.addEventListener('click', function (e) {
-        const btn = e.target && e.target.closest ? e.target.closest('[data-act]') : null;
-        if (!btn || btn.getAttribute('data-act') !== 'uninstall') return;
-        packUninstall(btn.getAttribute('data-pack'));
-    });
+    // 搜索 + 标签筛选
+    if (packUI.search) {
+        packUI.search.addEventListener('input', function () {
+            packQuery = String(packUI.search.value || '').trim().toLowerCase();
+            packRender();
+        });
+    }
+    if (packUI.chips) {
+        packUI.chips.addEventListener('click', function (e) {
+            const chip = e.target && e.target.closest ? e.target.closest('.ws-chip') : null;
+            if (!chip) return;
+            packTag = chip.getAttribute('data-tag') || 'all';
+            packRender();
+        });
+    }
 
     if (packUI.select) {
         packUI.select.addEventListener('change', function () { packSetFont(packUI.select.value); });
@@ -5124,36 +5240,21 @@ function createSettingsPanel() {
             .suffix-item { display: flex; justify-content: space-between; padding: 10px; background: rgba(255,255,255,0.34); border: 1px solid var(--glass-border); border-radius: 12px; color: var(--text-main); box-shadow: inset 0 1px 0 rgba(255,255,255,0.5); }
 
             /* ---------- 拓展包 ---------- */
-            .pack-list { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
-            .pack-item {
-                display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 14px;
-                background: linear-gradient(180deg, rgba(255,255,255,0.42), rgba(255,255,255,0.16));
-                border: 1px solid var(--glass-border);
-                backdrop-filter: blur(14px) saturate(150%); -webkit-backdrop-filter: blur(14px) saturate(150%);
-                box-shadow: inset 0 1px 0 rgba(255,255,255,0.5);
-                transition: transform .25s var(--ease-apple), box-shadow .25s;
+            /* 工具栏统一 36px 高度：搜索框、同步、导入三个控件一条线 */
+            .pack-search { height: 36px; box-sizing: border-box; padding: 0 12px; }
+            .ws-btn-top {
+                flex: 0 0 auto; height: 36px; box-sizing: border-box; padding: 0 12px;
+                display: inline-flex; align-items: center; justify-content: center;
+                font-size: 12.5px; white-space: nowrap; border-radius: 12px;
             }
-            .pack-item:hover { transform: translateY(-1px); }
-            .pack-ico {
-                width: 38px; height: 38px; border-radius: 12px; flex: none; display: flex; align-items: center; justify-content: center;
-                font-size: 18px; color: #fff; background: linear-gradient(180deg, var(--accent-hi), var(--accent));
-                box-shadow: 0 6px 16px var(--accent-shadow);
+            .pack-tag {
+                font-size: 10.5px; padding: 2px 7px; border-radius: 6px;
+                background: var(--accent-ring-soft); color: var(--accent); white-space: nowrap;
             }
-            .pack-info { flex: 1; min-width: 0; }
-            .pack-name { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 14px; font-weight: 700; color: var(--text-main); }
-            .pack-badge { font-size: 10.5px; font-weight: 600; padding: 2px 6px; border-radius: 6px; background: rgba(120,130,150,0.16); color: var(--text-muted); }
-            .pack-badge.ok { background: var(--accent-ring-soft); color: var(--accent); }
-            .pack-meta { font-size: 11.5px; color: var(--text-muted); margin-top: 3px; }
-            .pack-desc { font-size: 12px; line-height: 1.55; color: var(--text-muted); margin-top: 4px; }
-            .pack-btn {
-                flex: none; padding: 8px 15px; border-radius: 10px; cursor: pointer;
-                border: 1px solid var(--accent-ring); background: var(--accent-ring-soft); color: var(--accent);
-                font: 600 12.5px/1 inherit; transition: background .22s, color .22s, transform .22s;
-            }
-            .pack-btn:hover { background: var(--accent); color: #fff; }
-            .pack-btn:active { transform: scale(0.96); }
-            .pack-btn:disabled { opacity: .6; cursor: default; }
-            .pack-empty { font-size: 12.5px; color: var(--text-muted); padding: 12px 2px; }
+            .ws-badge.pack-ver { background: rgba(120,130,150,0.16); color: var(--text-muted); }
+            .pack-cost { font-size: 10.5px; color: var(--text-muted); }
+            .pack-desc { font-size: 11.5px; line-height: 1.5; color: var(--text-muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+            .ws-card .pack-btn-row { display: flex; gap: 6px; margin-top: 2px; }
             .pc-select {
                 width: 100%; box-sizing: border-box; appearance: none; -webkit-appearance: none;
                 padding: 10px 34px 10px 12px; border-radius: 11px; border: 1px solid var(--input-border);
@@ -5164,11 +5265,8 @@ function createSettingsPanel() {
                 transition: border-color .22s, box-shadow .22s;
             }
             .pc-select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
-            .minimal .pack-item { background: #fff; border: 1px solid #ececf1; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
-            .minimal .pack-item:hover { transform: none; box-shadow: 0 4px 14px rgba(20,26,46,.06); }
-            .minimal .pack-ico { background: linear-gradient(180deg, var(--accent-hi), var(--accent)); box-shadow: none; }
-            .minimal .pack-badge.ok { background: var(--accent-ring-soft); color: var(--accent); }
             .minimal .pc-select { background-color: #fff; }
+            .minimal .pack-tag { background: var(--accent-ring-soft); color: var(--accent); }
 
             .disabled-area { opacity: 0.4; pointer-events: none; filter: grayscale(1); transition: all 0.35s var(--ease-apple); }
             input[type="file"] { display: none; }
@@ -5734,20 +5832,22 @@ function createSettingsPanel() {
                         </div>
                     </div>
                     <div class="tab-content" id="tab-packs">
-                        <div class="section-title">🧩 拓展包商城</div>
-                        <div class="row-card" style="flex-direction: column; align-items: stretch; gap: 8px;">
-                            <div class="row-desc">拓展包按需下载，装完就在扩展里生效，主体包体保持小体积。</div>
-                            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                                <button id="packRefreshBtn" class="btn-secondary">刷新列表</button>
-                                <button id="packImportBtn" class="btn-secondary">📂 导入本地包</button>
-                                <input type="file" id="packFileInput" accept=".json,application/json" style="display:none;">
-                                <span id="packStatus" class="row-desc" style="flex:1; min-width:120px;">正在读取…</span>
-                            </div>
+                        <div class="ws-top">
+                            <input type="text" class="ws-search pack-search" id="packSearch" placeholder="搜索拓展包 / 作者 / 标签…">
+                            <button class="ws-btn ws-btn-top" id="packRefreshBtn" title="重新拉取拓展包清单">🌐 同步</button>
+                            <button class="ws-btn ws-btn-top" id="packImportBtn" title="从本地 .json 文件安装">📂 导入</button>
+                            <input type="file" id="packFileInput" accept=".json,application/json" style="display:none;">
                         </div>
-                        <div id="packStoreList" class="pack-list"></div>
-                        <div class="section-title" style="margin-top: 8px;">已安装</div>
-                        <div id="packInstalledList" class="pack-list"></div>
-                        <div class="row-desc" style="margin-top: 6px;">包存在本机扩展里，换电脑或重装扩展后重新下载即可；字体在「插件设置 → 字体」里切换。</div>
+                        <div class="ws-status">
+                            <span id="packStatus">正在读取…</span>
+                        </div>
+                        <div class="ws-chips" id="packChips">
+                            <div class="ws-chip active" data-tag="all">全部</div>
+                        </div>
+                        <div class="ws-grid" id="packStoreList">
+                            <div class="ws-empty">正在连接拓展包源…</div>
+                        </div>
+                        <div class="row-desc" style="margin-top: 6px;">包存在本机扩展里，换电脑或重装扩展后重新下载即可；已装的包可在「已安装」标签里卸载。字体在「插件设置 → 字体」里切换。</div>
                     </div>
                     <div class="tab-content" id="tab-about">
                         <div class="section-title">官方版本</div>
@@ -5764,7 +5864,7 @@ function createSettingsPanel() {
                         </div>
                         <div class="section-title" style="margin-top:14px;">现有版本</div>
                         <div class="row-card" style="flex-direction: column; align-items: flex-start; gap: 12px;">
-                            <h3 style="margin:0; color:var(--text-main);">pickcat PRO V1.3.4</h3>
+                            <h3 style="margin:0; color:var(--text-main);">pickcat PRO V1.3.6</h3>
                             <p style="margin:0; font-size:13px; color:var(--text-muted); line-height:1.6;">
                                 基于社区版定制的个人增强版：液态玻璃主题、苹果式动效，<br>
                                 支持站点 Logo 替换与自定义背景。由 Helencpu 独立维护。
@@ -6650,7 +6750,7 @@ function createSettingsPanel() {
     const updateStatusEl = shadow.getElementById('updateStatus');
     const UPDATE_AUTO_KEY = 'pickcatUpdateAuto';
     const UPDATE_INFO_KEY = 'pickcatUpdateInfo';
-    let CUR_VER = '1.3.4';
+    let CUR_VER = '1.3.6';
     try { CUR_VER = chrome.runtime.getManifest().version || CUR_VER; } catch (e) { /* ignore */ }
 
     function updateSay(text, tone) {
@@ -7024,6 +7124,24 @@ if (document.body) {
     themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-theme'] });
 }
 
+/**
+ * 站点新版品牌区（猫头标 + PICKCAT 字标）上线后的一次性迁移：
+ * 旧版本里「启用 Logo 替换」是默认开启的，升级后会在用户没察觉的情况下盖掉站点新 logo。
+ * 这里只在第一次升级时把它关掉（已填写的图片原样保留），让页头先显示站点新版 logo，
+ * 想用自己的再手动打开。
+ */
+function migrateLogoToNewBrand() {
+    try {
+        chrome.storage.local.get(['pickcatLogoNewBrandMigrated'], (raw) => {
+            if (raw && raw.pickcatLogoNewBrandMigrated) return;
+            chrome.storage.local.set({ pickcatLogoOn: false, pickcatLogoNewBrandMigrated: true }, () => {
+                config.logoOn = false;
+                applyLogo();
+            });
+        });
+    } catch (e) { /* 非扩展环境忽略 */ }
+}
+
 function startApp() {
     if (!document.body) { setTimeout(startApp, 50); return; }
     
@@ -7036,6 +7154,7 @@ function startApp() {
     initSuffixModule(); 
     processLinks();
     loadAllConfigs();
+    migrateLogoToNewBrand();
     createSettingsPanel(); 
 
     const observer = new MutationObserver(() => { 
@@ -7063,12 +7182,19 @@ try {
         syncShadowTheme();
         applyBackground(config.bgUrl, config.bgBase64, config.maskEnabled);
         applyGlassSite(config.glassSite, config.bgUrl, config.bgBase64);
+        applyLogo();   // 亮/暗可能是两张不同的自定义 logo，跟着换
     };
     if (systemThemeQuery.addEventListener) {
         systemThemeQuery.addEventListener('change', onSystemThemeChange);
     } else if (systemThemeQuery.addListener) {
         systemThemeQuery.addListener(onSystemThemeChange);
     }
+    // 站点自己切主题（<html class="dark">）时同样换 logo
+    let logoThemeTimer = 0;
+    new MutationObserver(() => {
+        clearTimeout(logoThemeTimer);
+        logoThemeTimer = setTimeout(() => { try { applyLogo(); } catch (e) { /* ignore */ } }, 120);
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] });
 } catch (e) { /* 环境不支持 matchMedia 时忽略 */ }
 
 chrome.storage.onChanged.addListener((changes) => {
