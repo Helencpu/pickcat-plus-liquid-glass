@@ -1,4 +1,4 @@
-// PICKCAT Plus PRO：把站点顶栏收成一条独立的玻璃横条
+// pickcat PRO：把站点顶栏收成一条独立的玻璃横条
 // 收起 64px，鼠标悬浮向下展开到 128px；小组件同步长高显示详情。
 (function initProTopBar() {
     'use strict';
@@ -160,7 +160,7 @@
         bar = document.createElement('div');
         bar.id = BAR_ID;
         bar.setAttribute('role', 'navigation');
-        bar.setAttribute('aria-label', 'PICKCAT Plus PRO 顶部栏');
+        bar.setAttribute('aria-label', 'pickcat PRO 顶部栏');
         bar.innerHTML = `
             <div class="pcb-shell">
                 <div class="pcb-brand"></div>
