@@ -1,6 +1,6 @@
 # 🐾 pickcat PRO
 
-![Version](https://img.shields.io/badge/Version-v1.3.3-blue.svg)
+![Version](https://img.shields.io/badge/Version-v1.4.0-blue.svg)
 ![Manifest](https://img.shields.io/badge/Manifest-V3-purple.svg)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
 ![Build](https://img.shields.io/badge/build-none-lightgrey.svg)
@@ -173,6 +173,12 @@ v2.1.0 改了目录结构（新增 `sandbox.html` / `sandbox.js` / `workshop/`�
 ---
 
 ## 📝 更新日志
+
+### v1.4.0
+
+- 🧩 **新增「扩展包」**：像插件商城一样按需下载功能包，装完即生效，主体包体保持小体积；已装列表可随时卸载，也能「导入本地包」离线安装。
+- 🔤 **首个字体包系列**：中文办公字体包（楷体 / 仿宋 / 等线 / 幼圆）、霞鹜文楷、等宽编程字体包（JetBrains Mono / Consolas），装完在「插件设置 → 字体」里切换，全站生效。
+- 📦 包从 jsDelivr 双节点 + raw 三路拉取，都连不上时回退扩展内置副本，离线也能装。
 
 ### v1.3.3
 

@@ -4160,6 +4160,396 @@ function releaseClaim(key, id, done) {
     });
 }
 
+/* ================= 拓展包（功能包）系统 ================= */
+// 主体包只带「下载器 + 渲染器」，功能数据放 packs 目录按需取，装完存 chrome.storage。
+// 包只允许数据（字体表等），不执行远程脚本：既省体积，也不踩 MV3 的远程代码限制。
+
+const PACKS_KEY = 'pickcatPacksInstalled';
+const FONT_ACTIVE_KEY = 'pickcatFontActive';
+const PACK_CDNS = [
+    'https://fastly.jsdelivr.net/gh/Helencpu/pickcat-plus-liquid-glass@main/packs/',
+    'https://gcore.jsdelivr.net/gh/Helencpu/pickcat-plus-liquid-glass@main/packs/',
+    'https://raw.githubusercontent.com/Helencpu/pickcat-plus-liquid-glass/main/packs/'
+];
+const PACK_ID_RE = /^[a-z0-9][a-z0-9._-]{1,48}$/i;
+const PACK_FONT_ID_RE = /^[a-z0-9-]{1,32}$/i;
+const PACK_FONT_STYLE_ID = 'pickcat-font-style';
+const PACK_FONT_LINK_PREFIX = 'pickcat-font-css-';
+
+let packInstalled = null;
+let packIndex = null;
+let packIndexAt = 0;
+let packUI = null;
+let packActiveFont = null;
+
+function packStore(keys) {
+    return new Promise(function (r) {
+        try { chrome.storage.local.get(keys, r); } catch (e) { r({}); }
+    });
+}
+
+function packSave(obj) {
+    return new Promise(function (r) {
+        try { chrome.storage.local.set(obj, r); } catch (e) { r(); }
+    });
+}
+
+function packStatus(text) {
+    if (packUI && packUI.status) packUI.status.textContent = text;
+}
+
+function packEsc(s) {
+    return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// 多源拉取：jsDelivr 两个边缘节点 → raw；全挂再退回扩展内置副本，离线也能装
+async function packFetchJSON(rel) {
+    const path = String(rel || '').replace(/^\/+/, '');
+    if (!/^[A-Za-z0-9._\/-]+$/.test(path) || path.indexOf('..') >= 0) throw new Error('包路径不合法');
+    let lastErr = '网络错误';
+    for (let i = 0; i < PACK_CDNS.length; i++) {
+        const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        const timer = ctl ? setTimeout(function () { ctl.abort(); }, 9000) : 0;
+        try {
+            const res = await fetch(PACK_CDNS[i] + path, ctl ? { signal: ctl.signal, cache: 'no-store' } : { cache: 'no-store' });
+            if (timer) clearTimeout(timer);
+            if (!res.ok) { lastErr = 'HTTP ' + res.status; continue; }
+            return JSON.parse(await res.text());
+        } catch (e) {
+            if (timer) clearTimeout(timer);
+            lastErr = (e && e.message) || String(e);
+        }
+    }
+    try {
+        const local = chrome.runtime.getURL('packs/' + path);
+        const res2 = await fetch(local, { cache: 'no-store' });
+        if (res2.ok) return await res2.json();
+    } catch (e) { /* ignore */ }
+    throw new Error(lastErr);
+}
+
+// 远程内容一律当不可信：字段白名单 + 长度上限 + 字体家族字符校验
+function packSanitizePack(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const id = String(raw.id == null ? '' : raw.id).trim();
+    if (!PACK_ID_RE.test(id)) return null;
+    if (raw.type !== 'font') return null;
+    const pack = {
+        id: id,
+        type: 'font',
+        name: String(raw.name == null ? id : raw.name).slice(0, 24),
+        version: String(raw.version == null ? '1.0.0' : raw.version).slice(0, 16),
+        author: String(raw.author == null ? '' : raw.author).slice(0, 24),
+        desc: String(raw.desc == null ? '' : raw.desc).slice(0, 160),
+        fonts: [],
+        webcss: []
+    };
+    if (Array.isArray(raw.fonts)) {
+        raw.fonts.slice(0, 24).forEach(function (f) {
+            if (!f || typeof f !== 'object') return;
+            const fid = String(f.id == null ? '' : f.id).trim();
+            const stack = String(f.stack == null ? '' : f.stack).trim();
+            if (!PACK_FONT_ID_RE.test(fid)) return;
+            if (!stack || stack.length > 180) return;
+            if (/[;{}<>\\]/.test(stack)) return;
+            pack.fonts.push({
+                id: fid,
+                name: String(f.name == null ? fid : f.name).slice(0, 16),
+                stack: stack,
+                sample: String(f.sample == null ? '' : f.sample).slice(0, 30)
+            });
+        });
+    }
+    const cssList = Array.isArray(raw.webcss) ? raw.webcss : (typeof raw.webcss === 'string' ? [raw.webcss] : []);
+    cssList.slice(0, 4).forEach(function (u) {
+        if (typeof u !== 'string') return;
+        if (!/^https:\/\/[^\s"'<>]+$/.test(u)) return;
+        pack.webcss.push(u.slice(0, 300));
+    });
+    if (!pack.fonts.length) return null;
+    return pack;
+}
+
+function packAllFontOptions() {
+    const out = [];
+    Object.keys(packInstalled || {}).sort().forEach(function (pid) {
+        const p = packInstalled[pid];
+        if (!p || !Array.isArray(p.fonts)) return;
+        p.fonts.forEach(function (f) {
+            out.push({
+                key: pid + '::' + f.id,
+                name: f.name,
+                stack: f.stack,
+                packId: pid,
+                packName: p.name,
+                webcss: Array.isArray(p.webcss) ? p.webcss : []
+            });
+        });
+    });
+    return out;
+}
+
+function packClearFont() {
+    const st = document.getElementById(PACK_FONT_STYLE_ID);
+    if (st) st.remove();
+    const links = document.querySelectorAll('link[id^="' + PACK_FONT_LINK_PREFIX + '"]');
+    for (let i = 0; i < links.length; i++) links[i].remove();
+    if (packUI && packUI.shadow) {
+        const s = packUI.shadow.getElementById('pickcat-panel-font');
+        if (s) s.remove();
+    }
+}
+
+function packApplyFont(font) {
+    packClearFont();
+    if (!font || !font.stack) return;
+    const head = document.head || document.documentElement;
+    (font.webcss || []).forEach(function (href, i) {
+        const link = document.createElement('link');
+        link.id = PACK_FONT_LINK_PREFIX + i;
+        link.rel = 'stylesheet';
+        link.href = href;
+        link.crossOrigin = 'anonymous';
+        head.appendChild(link);
+    });
+    const st = document.createElement('style');
+    st.id = PACK_FONT_STYLE_ID;
+    // 只顶字体，不动代码块和 SVG 图标
+    st.textContent = 'html,body{font-family:' + font.stack + ' !important;}' +
+        'body *:not(svg):not(svg *):not(code):not(pre):not(kbd):not(samp){font-family:inherit !important;}';
+    head.appendChild(st);
+    if (packUI && packUI.shadow) {
+        const s = document.createElement('style');
+        s.id = 'pickcat-panel-font';
+        s.textContent = ':host{font-family:' + font.stack + ' !important;}';
+        packUI.shadow.appendChild(s);
+    }
+}
+
+async function packLoadInstalled() {
+    const res = await packStore([PACKS_KEY]);
+    const raw = (res && res[PACKS_KEY]) || {};
+    const clean = {};
+    Object.keys(raw).forEach(function (k) {
+        const p = packSanitizePack(raw[k]);
+        if (!p) return;
+        p.installedAt = raw[k].installedAt || 0;
+        clean[p.id] = p;
+    });
+    packInstalled = clean;
+    return clean;
+}
+
+async function packSetFont(key) {
+    if (!key) {
+        packActiveFont = null;
+        packApplyFont(null);
+        await packSave({ [FONT_ACTIVE_KEY]: null });
+        return;
+    }
+    const hit = packAllFontOptions().filter(function (f) { return f.key === key; })[0];
+    if (!hit) return;
+    packActiveFont = hit;
+    packApplyFont(hit);
+    await packSave({ [FONT_ACTIVE_KEY]: hit });
+}
+
+function packSyncFontSelect() {
+    if (!packUI || !packUI.select) return;
+    const opts = packAllFontOptions();
+    const cur = (packActiveFont && packActiveFont.key) || '';
+    let html = '<option value="">默认字体（站点原样）</option>';
+    opts.forEach(function (f) {
+        html += '<option value="' + packEsc(f.key) + '">' + packEsc(f.name) + ' · ' + packEsc(f.packName) + '</option>';
+    });
+    packUI.select.innerHTML = html;
+    packUI.select.value = opts.some(function (f) { return f.key === cur; }) ? cur : '';
+    if (packUI.hint) {
+        packUI.hint.textContent = opts.length
+            ? '已装 ' + Object.keys(packInstalled || {}).length + ' 个拓展包 · 共 ' + opts.length + ' 种字体'
+            : '去「扩展包」安装字体包后即可在这里切换';
+    }
+}
+
+function packRender() {
+    if (!packUI) return;
+    const cat = (packIndex && Array.isArray(packIndex.packs)) ? packIndex.packs : [];
+    const html = cat.map(function (it) {
+        if (!it || !it.id) return '';
+        const has = !!(packInstalled && packInstalled[it.id]);
+        const fonts = has && packInstalled[it.id].fonts ? packInstalled[it.id].fonts.length : 0;
+        return '<div class="pack-item">' +
+            '<div class="pack-ico">' + (it.type === 'font' ? '🔤' : '📦') + '</div>' +
+            '<div class="pack-info">' +
+                '<div class="pack-name">' + packEsc(it.name || it.id) +
+                    '<span class="pack-badge">v' + packEsc(it.version || '1.0.0') + '</span>' +
+                    (has ? '<span class="pack-badge ok">已安装</span>' : '') +
+                '</div>' +
+                '<div class="pack-meta">' + packEsc(it.size || '') + (has && fonts ? ' · 提供 ' + fonts + ' 种字体' : '') + '</div>' +
+                '<div class="pack-desc">' + packEsc(it.desc || '') + '</div>' +
+            '</div>' +
+            '<button class="pack-btn" data-act="' + (has ? 'uninstall' : 'install') + '" data-pack="' + packEsc(it.id) + '">' + (has ? '卸载' : '安装') + '</button>' +
+        '</div>';
+    }).join('');
+    packUI.storeList.innerHTML = html || '<div class="pack-empty">列表为空，点「刷新列表」再试一次</div>';
+
+    const iHtml = Object.keys(packInstalled || {}).map(function (pid) {
+        const p = packInstalled[pid];
+        return '<div class="pack-item">' +
+            '<div class="pack-ico">🔤</div>' +
+            '<div class="pack-info">' +
+                '<div class="pack-name">' + packEsc(p.name) + '<span class="pack-badge ok">已安装</span></div>' +
+                '<div class="pack-meta">v' + packEsc(p.version) + ' · ' + (p.fonts || []).map(function (f) { return f.name; }).join(' / ') + '</div>' +
+            '</div>' +
+            '<button class="pack-btn" data-act="uninstall" data-pack="' + packEsc(pid) + '">卸载</button>' +
+        '</div>';
+    }).join('');
+    packUI.installedList.innerHTML = iHtml || '<div class="pack-empty">还没有装拓展包</div>';
+
+    packSyncFontSelect();
+}
+
+async function packInstall(meta) {
+    if (!meta || !meta.id) throw new Error('缺少包信息');
+    packStatus('正在下载 ' + (meta.name || meta.id) + ' …');
+    const raw = await packFetchJSON(meta.file || (meta.id + '.json'));
+    const pack = packSanitizePack(raw);
+    if (!pack) throw new Error('包格式不正确');
+    pack.desc = String(meta.desc || '').slice(0, 160);
+    pack.installedAt = Date.now();
+    packInstalled[pack.id] = pack;
+    await packSave({ [PACKS_KEY]: packInstalled });
+    packStatus('已安装 ' + pack.name + '，字体现在可以选了');
+    packRender();
+}
+
+async function packUninstall(id) {
+    const p = packInstalled[id];
+    if (!p) return;
+    delete packInstalled[id];
+    await packSave({ [PACKS_KEY]: packInstalled });
+    if (packActiveFont && packActiveFont.packId === id) await packSetFont('');
+    packStatus('已卸载 ' + p.name);
+    packRender();
+}
+
+async function packLoadIndex() {
+    packStatus('正在连接拓展包源…');
+    try {
+        const idx = await packFetchJSON('index.json');
+        if (!idx || !Array.isArray(idx.packs)) throw new Error('列表格式不对');
+        packIndex = idx;
+        packIndexAt = Date.now();
+        packStatus('共 ' + idx.packs.length + ' 个拓展包' + (idx.updated ? ' · 更新于 ' + idx.updated : ''));
+    } catch (e) {
+        packStatus('连接失败：' + ((e && e.message) || '未知错误') + '，可稍后点「刷新列表」');
+    }
+    packRender();
+}
+
+function packMount(shadow) {
+    const storeList = shadow.getElementById('packStoreList');
+    if (!storeList) return;
+    packUI = {
+        shadow: shadow,
+        storeList: storeList,
+        installedList: shadow.getElementById('packInstalledList'),
+        status: shadow.getElementById('packStatus'),
+        select: shadow.getElementById('fontSelect'),
+        hint: shadow.getElementById('fontHint')
+    };
+
+    packLoadInstalled().then(function () {
+        return packStore([FONT_ACTIVE_KEY]);
+    }).then(function (res) {
+        const a = res && res[FONT_ACTIVE_KEY];
+        if (a && a.stack) {
+            packActiveFont = a;
+            packApplyFont(a);   // 面板刚建好，补上 shadow 内的字体
+        } else {
+            packActiveFont = null;
+        }
+        packRender();
+        if (packIndex && Date.now() - packIndexAt < 10 * 60 * 1000) {
+            packStatus('共 ' + ((packIndex.packs || []).length) + ' 个拓展包' + (packIndex.updated ? ' · 更新于 ' + packIndex.updated : ''));
+        } else {
+            packLoadIndex();
+        }
+    }).catch(function () {
+        packRender();
+        packLoadIndex();
+    });
+
+    shadow.getElementById('packRefreshBtn').addEventListener('click', function () { packLoadIndex(); });
+
+    const fileInput = shadow.getElementById('packFileInput');
+    shadow.getElementById('packImportBtn').addEventListener('click', function () { fileInput.click(); });
+    fileInput.addEventListener('change', function (e) {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = function (ev) {
+            try {
+                const pack = packSanitizePack(JSON.parse(String((ev.target && ev.target.result) || '{}')));
+                if (!pack) throw new Error('不是有效的拓展包文件');
+                pack.installedAt = Date.now();
+                packInstalled[pack.id] = pack;
+                packSave({ [PACKS_KEY]: packInstalled }).then(function () {
+                    packStatus('已从本地安装 ' + pack.name);
+                    packRender();
+                });
+            } catch (err) {
+                packStatus('导入失败：' + ((err && err.message) || '文件格式不对'));
+            }
+        };
+        reader.readAsText(file);
+        fileInput.value = '';
+    });
+
+    storeList.addEventListener('click', function (e) {
+        const btn = e.target && e.target.closest ? e.target.closest('[data-act]') : null;
+        if (!btn || btn.getAttribute('data-act') !== 'install') return;
+        const id = btn.getAttribute('data-pack');
+        const meta = ((packIndex && packIndex.packs) || []).filter(function (x) { return x && x.id === id; })[0];
+        if (!meta) return;
+        btn.disabled = true;
+        btn.textContent = '下载中…';
+        packInstall(meta).catch(function (err) {
+            packStatus('安装失败：' + ((err && err.message) || '未知错误'));
+            btn.disabled = false;
+            btn.textContent = '安装';
+        });
+    });
+
+    packUI.installedList.addEventListener('click', function (e) {
+        const btn = e.target && e.target.closest ? e.target.closest('[data-act]') : null;
+        if (!btn || btn.getAttribute('data-act') !== 'uninstall') return;
+        packUninstall(btn.getAttribute('data-pack'));
+    });
+
+    if (packUI.select) {
+        packUI.select.addEventListener('change', function () { packSetFont(packUI.select.value); });
+    }
+}
+
+// 页面一加载就把上次选的字体套回去
+(function packBoot() {
+    const go = function () {
+        packLoadInstalled().then(function () {
+            return packStore([FONT_ACTIVE_KEY]);
+        }).then(function (res) {
+            const a = res && res[FONT_ACTIVE_KEY];
+            if (a && a.stack) { packActiveFont = a; packApplyFont(a); }
+        }).catch(function () { /* ignore */ });
+    };
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', go, { once: true });
+    } else {
+        go();
+    }
+})();
+
 function createSettingsPanel() {
     if (document.getElementById('pickcat-settings-host')) return;
 
@@ -4733,6 +5123,53 @@ function createSettingsPanel() {
             .suffix-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
             .suffix-item { display: flex; justify-content: space-between; padding: 10px; background: rgba(255,255,255,0.34); border: 1px solid var(--glass-border); border-radius: 12px; color: var(--text-main); box-shadow: inset 0 1px 0 rgba(255,255,255,0.5); }
 
+            /* ---------- 拓展包 ---------- */
+            .pack-list { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+            .pack-item {
+                display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 14px;
+                background: linear-gradient(180deg, rgba(255,255,255,0.42), rgba(255,255,255,0.16));
+                border: 1px solid var(--glass-border);
+                backdrop-filter: blur(14px) saturate(150%); -webkit-backdrop-filter: blur(14px) saturate(150%);
+                box-shadow: inset 0 1px 0 rgba(255,255,255,0.5);
+                transition: transform .25s var(--ease-apple), box-shadow .25s;
+            }
+            .pack-item:hover { transform: translateY(-1px); }
+            .pack-ico {
+                width: 38px; height: 38px; border-radius: 12px; flex: none; display: flex; align-items: center; justify-content: center;
+                font-size: 18px; color: #fff; background: linear-gradient(180deg, var(--accent-hi), var(--accent));
+                box-shadow: 0 6px 16px var(--accent-shadow);
+            }
+            .pack-info { flex: 1; min-width: 0; }
+            .pack-name { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 14px; font-weight: 700; color: var(--text-main); }
+            .pack-badge { font-size: 10.5px; font-weight: 600; padding: 2px 6px; border-radius: 6px; background: rgba(120,130,150,0.16); color: var(--text-muted); }
+            .pack-badge.ok { background: var(--accent-ring-soft); color: var(--accent); }
+            .pack-meta { font-size: 11.5px; color: var(--text-muted); margin-top: 3px; }
+            .pack-desc { font-size: 12px; line-height: 1.55; color: var(--text-muted); margin-top: 4px; }
+            .pack-btn {
+                flex: none; padding: 8px 15px; border-radius: 10px; cursor: pointer;
+                border: 1px solid var(--accent-ring); background: var(--accent-ring-soft); color: var(--accent);
+                font: 600 12.5px/1 inherit; transition: background .22s, color .22s, transform .22s;
+            }
+            .pack-btn:hover { background: var(--accent); color: #fff; }
+            .pack-btn:active { transform: scale(0.96); }
+            .pack-btn:disabled { opacity: .6; cursor: default; }
+            .pack-empty { font-size: 12.5px; color: var(--text-muted); padding: 12px 2px; }
+            .pc-select {
+                width: 100%; box-sizing: border-box; appearance: none; -webkit-appearance: none;
+                padding: 10px 34px 10px 12px; border-radius: 11px; border: 1px solid var(--input-border);
+                background: var(--input-bg); color: var(--text-main); font: inherit; font-size: 13px; cursor: pointer; outline: none;
+                background-image: linear-gradient(45deg, transparent 50%, var(--accent) 50%), linear-gradient(135deg, var(--accent) 50%, transparent 50%);
+                background-position: calc(100% - 18px) 50%, calc(100% - 13px) 50%;
+                background-size: 5px 5px, 5px 5px; background-repeat: no-repeat;
+                transition: border-color .22s, box-shadow .22s;
+            }
+            .pc-select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+            .minimal .pack-item { background: #fff; border: 1px solid #ececf1; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+            .minimal .pack-item:hover { transform: none; box-shadow: 0 4px 14px rgba(20,26,46,.06); }
+            .minimal .pack-ico { background: linear-gradient(180deg, var(--accent-hi), var(--accent)); box-shadow: none; }
+            .minimal .pack-badge.ok { background: var(--accent-ring-soft); color: var(--accent); }
+            .minimal .pc-select { background-color: #fff; }
+
             .disabled-area { opacity: 0.4; pointer-events: none; filter: grayscale(1); transition: all 0.35s var(--ease-apple); }
             input[type="file"] { display: none; }
 
@@ -4912,6 +5349,10 @@ function createSettingsPanel() {
                     <div class="nav-item" data-tab="tab-plugins">
                         <svg viewBox="0 0 24 24"><path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/></svg>
                         <span class="nav-text">插件设置</span>
+                    </div>
+                    <div class="nav-item" data-tab="tab-packs">
+                        <svg viewBox="0 0 24 24"><path d="M20 7h-4V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2zm-6 0h-4V5h4v2z"/></svg>
+                        <span class="nav-text">扩展包</span>
                     </div>
                     <div class="nav-item" data-tab="tab-about">
                         <svg viewBox="0 0 24 24"><path d="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"/></svg>
@@ -5284,6 +5725,29 @@ function createSettingsPanel() {
                                 </div>
                             </div>
                         </div>
+                        <div class="row-card" style="flex-direction: column; align-items: stretch; gap: 8px;">
+                            <div class="row-info">
+                                <div class="row-title">🔤 字体</div>
+                                <div class="row-desc" id="fontHint">去「扩展包」安装字体包后即可在这里切换</div>
+                            </div>
+                            <select id="fontSelect" class="pc-select"></select>
+                        </div>
+                    </div>
+                    <div class="tab-content" id="tab-packs">
+                        <div class="section-title">🧩 拓展包商城</div>
+                        <div class="row-card" style="flex-direction: column; align-items: stretch; gap: 8px;">
+                            <div class="row-desc">拓展包按需下载，装完就在扩展里生效，主体包体保持小体积。</div>
+                            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                                <button id="packRefreshBtn" class="btn-secondary">刷新列表</button>
+                                <button id="packImportBtn" class="btn-secondary">📂 导入本地包</button>
+                                <input type="file" id="packFileInput" accept=".json,application/json" style="display:none;">
+                                <span id="packStatus" class="row-desc" style="flex:1; min-width:120px;">正在读取…</span>
+                            </div>
+                        </div>
+                        <div id="packStoreList" class="pack-list"></div>
+                        <div class="section-title" style="margin-top: 8px;">已安装</div>
+                        <div id="packInstalledList" class="pack-list"></div>
+                        <div class="row-desc" style="margin-top: 6px;">包存在本机扩展里，换电脑或重装扩展后重新下载即可；字体在「插件设置 → 字体」里切换。</div>
                     </div>
                     <div class="tab-content" id="tab-about">
                         <div class="section-title">官方版本</div>
@@ -5300,7 +5764,7 @@ function createSettingsPanel() {
                         </div>
                         <div class="section-title" style="margin-top:14px;">现有版本</div>
                         <div class="row-card" style="flex-direction: column; align-items: flex-start; gap: 12px;">
-                            <h3 style="margin:0; color:var(--text-main);">pickcat PRO V1.3.3</h3>
+                            <h3 style="margin:0; color:var(--text-main);">pickcat PRO V1.4.0</h3>
                             <p style="margin:0; font-size:13px; color:var(--text-muted); line-height:1.6;">
                                 基于社区版定制的个人增强版：液态玻璃主题、苹果式动效，<br>
                                 支持站点 Logo 替换与自定义背景。由 Helencpu 独立维护。
@@ -5356,7 +5820,10 @@ function createSettingsPanel() {
     const panel = shadow.getElementById('settings-panel');
     const closeBtn = shadow.getElementById('close-panel');
     const hoverZone = shadow.getElementById('hover-zone');
-    
+
+    /* ---------- 拓展包 ---------- */
+    try { packMount(shadow); } catch (e) { /* ignore */ }
+
     /* ---------- 悬浮球：可拖动 + 位置记忆 ---------- */
     const BALL_KEY = 'pickcatBallPos';
     const BALL_SIZE = 50;
@@ -6183,7 +6650,7 @@ function createSettingsPanel() {
     const updateStatusEl = shadow.getElementById('updateStatus');
     const UPDATE_AUTO_KEY = 'pickcatUpdateAuto';
     const UPDATE_INFO_KEY = 'pickcatUpdateInfo';
-    let CUR_VER = '1.3.3';
+    let CUR_VER = '1.4.0';
     try { CUR_VER = chrome.runtime.getManifest().version || CUR_VER; } catch (e) { /* ignore */ }
 
     function updateSay(text, tone) {
