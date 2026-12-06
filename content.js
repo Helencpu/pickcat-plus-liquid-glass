@@ -5864,7 +5864,7 @@ function createSettingsPanel() {
                         </div>
                         <div class="section-title" style="margin-top:14px;">现有版本</div>
                         <div class="row-card" style="flex-direction: column; align-items: flex-start; gap: 12px;">
-                            <h3 style="margin:0; color:var(--text-main);">pickcat PRO V1.3.6</h3>
+                            <h3 style="margin:0; color:var(--text-main);">pickcat PRO V1.3.4</h3>
                             <p style="margin:0; font-size:13px; color:var(--text-muted); line-height:1.6;">
                                 基于社区版定制的个人增强版：液态玻璃主题、苹果式动效，<br>
                                 支持站点 Logo 替换与自定义背景。由 Helencpu 独立维护。
@@ -6750,7 +6750,7 @@ function createSettingsPanel() {
     const updateStatusEl = shadow.getElementById('updateStatus');
     const UPDATE_AUTO_KEY = 'pickcatUpdateAuto';
     const UPDATE_INFO_KEY = 'pickcatUpdateInfo';
-    let CUR_VER = '1.3.6';
+    let CUR_VER = '1.3.4';
     try { CUR_VER = chrome.runtime.getManifest().version || CUR_VER; } catch (e) { /* ignore */ }
 
     function updateSay(text, tone) {

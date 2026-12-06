@@ -1,6 +1,6 @@
 # 🐾 pickcat PRO
 
-![Version](https://img.shields.io/badge/Version-v1.3.6-blue.svg)
+![Version](https://img.shields.io/badge/Version-v1.3.4-blue.svg)
 ![Manifest](https://img.shields.io/badge/Manifest-V3-purple.svg)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
 ![Build](https://img.shields.io/badge/build-none-lightgrey.svg)
@@ -174,7 +174,7 @@ v2.1.0 改了目录结构（新增 `sandbox.html` / `sandbox.js` / `workshop/`�
 
 ## 📝 更新日志
 
-### v1.3.6
+### v1.3.4
 
 - ✍️ **新增发帖富文本编辑器**（`/forum/editor`）：用自建工具栏替换站点原生工具栏，像 Word 一样插一级到四级标题、加粗/斜体/删除线/下划线、文字颜色与高亮、对齐、有序/无序/任务列表、引用、行内代码与代码块、表格、分割线、链接、图片、作品、B 站视频、表情、公式、查找替换、全屏。编辑区里 Markdown 实时渲染成看得见的样子，提交前自动写回标准 Markdown 给站点。
 - 🧷 工具栏**单行铺开**（不换行，窄屏横向滚动，全屏按钮吸附右缘），**往下滚时自动吸在顶栏下方常驻**，回滚到原位再归位；没有多余的模式切换，界面固定为所见即所得。
@@ -187,13 +187,14 @@ v2.1.0 改了目录结构（新增 `sandbox.html` / `sandbox.js` / `workshop/`�
   - 默认显示站点新版 logo（首次升级会自动关掉「启用 Logo 替换」，已填的图片保留）；
   - 品牌区查找四级兜底（`aria-label` → 页头无文字首页链接 → 品牌图往上找 `<a>` → 扩展顶栏内链接），站点再改版也不至于一个都找不到；
   - 开启替换时把整块品牌区换成你的图，亮/暗各用各的，关掉开关原样还原。
-- 🏷 版本号 1.3.6。
-
-### v1.3.4
-
+- 🔢 **修复列表不显示符号**：站点 Tailwind 的 preflight 会把 `ol/ul` 重置成 `list-style:none`，之前只补了缩进，导致「有缩进没圆点/数字」。现在显式声明 `disc / decimal`，并按层级给出 `circle / square / lower-alpha / lower-roman`。
+- 🧱 **修复列表结构被包在 `<p>` 里**：`execCommand` 会产出 `<p><ul><li>…</li></ul></p>` 这种非法嵌套，回车、粘贴、Markdown 转换全部错位。现在命令执行后会拍平结构（列表提出段落、混入节点并成 `li`、`li` 内的 `p/div` 展平、清掉残留空段落），取消列表后也会补回 `<p>`。
+- ⌨️ **修复点列表后继续输入会插到文字前面**：转换后光标会跳到列表项开头，现在按转换前的字符偏移把光标放回原位，接着打字就是正常追加。
+- 📝 **修复源码里看不到列表**：`p` 里嵌列表时序列化会被当成行内内容，Markdown 只剩纯文字甚至为空；现在按子块序列化，输出标准 `- ` / `1. `，空列表项也会写出 `- ` 便于往返。
 - 🧩 **新增「扩展包」**：像插件商城一样按需下载功能包，装完即生效，主体包体保持小体积；已装列表可随时卸载，也能「导入本地包」离线安装。
 - 🔤 **首个字体包系列**：中文办公字体包（楷体 / 仿宋 / 等线 / 幼圆）、霞鹜文楷、等宽编程字体包（JetBrains Mono / Consolas），装完在「插件设置 → 字体」里切换，全站生效。
 - 📦 包从 jsDelivr 双节点 + raw 三路拉取，都连不上时回退扩展内置副本，离线也能装。
+- 🏷 版本号 1.3.4。
 
 ### v1.3.3
 
