@@ -57,14 +57,18 @@
             }
             #${BAR_ID} .pcb-brand { flex: 0 0 auto; height: 44px; display: flex; align-items: center; transition: margin-top .42s cubic-bezier(.2,.8,.2,1); }
             #${BAR_ID} .pcb-brand > a[aria-label="PICKCAT 首页"] {
-                width: auto !important; min-width: 0 !important; max-width: 132px !important;
+                width: auto !important; min-width: 0 !important; max-width: 180px !important;
                 height: 40px !important; padding: 0 !important; margin: 0 !important;
                 display: flex !important; align-items: center !important; justify-content: flex-start !important;
                 border-radius: 12px !important; overflow: visible !important;
             }
             #${BAR_ID} .pcb-brand img {
-                max-width: 120px !important; max-height: 32px !important;
+                max-width: 168px !important; max-height: 32px !important;
                 width: auto !important; height: auto !important; object-fit: contain !important;
+            }
+            /* 自定义 logo：整块替换后只留一张图，别被 32px 高度限制压扁 */
+            #${BAR_ID} .pcb-brand img[data-pickcat-logo] {
+                height: 32px !important; max-width: 168px !important; object-fit: contain !important;
             }
             #${BAR_ID} .pcb-sep {
                 flex: none; width: 1px; height: 34px; margin: 5px 2px 0;
