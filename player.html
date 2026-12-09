@@ -1,0 +1,335 @@
+<!DOCTYPE HTML>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>Kitten4 播放器</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+  <meta name="full-screen" content="true">
+  <meta name="screen-orientation" content="landscape">
+  <meta name="x5-fullscreen" content="true">
+  <style>
+    html, body { height: 100%; margin: 0; background: #000; overflow: hidden; }
+    #root { height: 100%; }
+    #k4p-boot {
+      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      background: #0a0c10; color: #7f8ea3; font: 13px/1.6 system-ui, "Microsoft YaHei", sans-serif;
+      transition: opacity .35s ease; z-index: 9999; letter-spacing: .03em; padding: 24px; text-align: center;
+    }
+    #k4p-boot.hide { opacity: 0; pointer-events: none; }
+    #k4p-boot.err { color: #ff9f6b; }
+    .CUI-player-cover-user-info-bar { display: none !important; }
+    .CUI-player-menu-menu { display: none !important; }
+    .k4p-spin {
+      width: 22px; height: 22px; margin-right: 12px; border-radius: 50%;
+      border: 2px solid rgba(255,255,255,.12); border-top-color: #ff8a4c;
+      animation: k4p-rot .9s linear infinite; flex: 0 0 auto;
+    }
+    #k4p-boot.err .k4p-spin { display: none; }
+    @keyframes k4p-rot { to { transform: rotate(360deg); } }
+    #k4p-logbtn {
+      position: fixed; right: 10px; top: 10px; z-index: 99998;
+      width: 30px; height: 30px; border-radius: 50%; border: 1px solid rgba(255,255,255,.18);
+      background: rgba(16,20,28,.72); color: #9fb0c6; font: 13px/28px system-ui, sans-serif;
+      text-align: center; cursor: pointer; user-select: none;
+    }
+    #k4p-logbtn:hover { color: #fff; border-color: rgba(255,255,255,.4); }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<div id="k4p-boot"><div class="k4p-spin"></div><span>正在载入作品…</span></div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ===== 日志中枢：所有运行日志、报错、网络、内核状态都往这里塞 ===== */
+  var K = window.__K4P__ = window.__K4P__ || {};
+  K.ready = false;
+  K.errors = K.errors || [];     // 带堆栈的错误
+  K.logs = K.logs || [];         // 运行日志（console / 生命周期 / 网络）
+  K.net = K.net || [];
+  K.phase = [];
+  var MAX_LOG = 900, MAX_ERR = 120, MAX_NET = 200;
+  var T0 = Date.now();
+  K.build = 'k4p-1209a';   // 每次改包递增：日志里能直接看出装的是哪一版
+
+  function stamp() {
+    var ms = Date.now() - T0;
+    return '+' + (ms / 1000).toFixed(2) + 's';
+  }
+  function push(arr, item, max) {
+    arr.push(item);
+    while (arr.length > max) arr.shift();
+  }
+  function fmtArg(a) {
+    if (a instanceof Error) return (a.name + ': ' + a.message + ' ' + (a.stack || '')).slice(0, 600);
+    if (typeof a === 'string') return a;
+    if (a === undefined) return 'undefined';
+    if (a === null) return 'null';
+    try {
+      var s = JSON.stringify(a);
+      return s && s.length > 400 ? s.slice(0, 400) + '…' : (s || String(a));
+    } catch (e) { return String(a); }
+  }
+  function log(level, msg) {
+    push(K.logs, stamp() + ' [' + level + '] ' + String(msg).slice(0, 800), MAX_LOG);
+  }
+  function err(msg, stack) {
+    push(K.errors, stamp() + ' ' + msg + (stack ? '\n    ' + String(stack).split('\n').slice(0, 6).join('\n    ') : ''), MAX_ERR);
+  }
+  function phase(name) {
+    push(K.phase, stamp() + ' ' + name, 60);
+    log('phase', name);
+  }
+  K.log = log;
+  K.err = err;
+  K.phaseLog = phase;
+  K.note = function (line) { push(K.net, stamp() + ' ' + String(line).slice(0, 300), MAX_NET); };
+
+  phase('页面开始');
+
+  /* 全局错误 */
+  window.addEventListener('error', function (e) {
+    try {
+      if (e && e.target && e.target !== window && (e.target.src || e.target.href)) {
+        var u = e.target.src || e.target.href;
+        err('资源加载失败: ' + u);
+        K.note('RES-ERR ' + u);
+        return;
+      }
+      err('window.error: ' + ((e && e.message) || e),
+        (e && e.error && e.error.stack) || ((e && e.filename) ? (e.filename + ':' + e.lineno + ':' + e.colno) : ''));
+    } catch (_) {}
+  }, true);
+  window.addEventListener('unhandledrejection', function (e) {
+    try {
+      var r = e && e.reason;
+      err('未处理的 Promise 拒绝: ' + ((r && (r.message || r)) || String(r)), r && r.stack);
+    } catch (_) {}
+  });
+
+  /* console 全量捕获（播放器很多失败只打在 console 里） */
+  (function () {
+    ['error', 'warn', 'log', 'info', 'debug'].forEach(function (k) {
+      var orig = console[k];
+      if (typeof orig !== 'function') return;
+      console[k] = function () {
+        try {
+          var msg = Array.prototype.map.call(arguments, fmtArg).join(' ');
+          log(k, msg);
+          if (k === 'error') err('console.error: ' + msg.slice(0, 500));
+        } catch (e) { /* ignore */ }
+        try { return orig.apply(console, arguments); } catch (e) { /* ignore */ }
+      };
+    });
+  })();
+
+  /* 未捕获的同步异常在 eval 里会走 window.error，这里再兜一层 window.onerror 老接口 */
+  window.onerror = function (m, s, l, c, e) {
+    try { err('onerror: ' + m, (e && e.stack) || (s + ':' + l + ':' + c)); } catch (_) {}
+    return false;
+  };
+
+  /* ===== 复制：剪贴板 API 在沙盒页常常被拒，逐级降级 ===== */
+  function copyText(text) {
+    return new Promise(function (resolve) {
+      function manual() {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.cssText = 'position:fixed;top:30%;left:8%;width:84%;height:180px;z-index:100002;'
+          + 'background:#11151d;color:#c9d3e0;border:1px solid #39435a;border-radius:8px;padding:8px;font:11px/1.5 monospace';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.setSelectionRange(0, text.length);
+        var ok = false;
+        try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+        if (ok) { try { ta.remove(); } catch (e) {} }
+        resolve(!!ok);
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        var p = null;
+        try { p = navigator.clipboard.writeText(text); } catch (e) { p = null; }
+        if (p && p.then) { p.then(function () { resolve(true); }, function () { manual(); }); return; }
+      }
+      manual();
+    });
+  }
+
+  /* ===== 报错分析：把已知症状翻译成人话 ===== */
+  function analyze() {
+    var out = [];
+    var kern = K.kernel || {};
+    var all = (K.errors.join('\n') + '\n' + K.logs.join('\n') + '\n' + K.net.join('\n'));
+    var work = K.work || {};
+    if (!kern.mains || !kern.mains.length) out.push('内核主脚本没有执行记录 —— 内核没下载或没灌进来。');
+    else if (kern.mains.some(function (s) { return /FAIL/.test(String(s)); })) out.push('内核主脚本 eval 失败，看「错误」里 eval 那条的堆栈。');
+    if (kern.chunks && /^(\d+)\/\1$/.test(kern.chunks.replace(/\s/g, '')) === false) out.push('部分分块注册失败：' + kern.chunks);
+    if (/Error fetching config/i.test(all)) out.push('播放器拉 client_config.json 失败 —— 配置接口被拦或抛异常。');
+    if (/cookie/i.test(all) && /sandbox/i.test(all)) out.push('沙盒页读 cookie 抛错（sandboxed），会连带打死 axios 请求。');
+    if (/Loading chunk|ChunkLoadError/i.test(all)) out.push('webpack 分块加载失败。');
+    if (work.err) out.push('作品数据没拿到：' + work.err);
+    if (work.phase === 'wait-parent') out.push('还在等父页面送作品 JSON（可能是拓展没接管这个作品，或后台取作品失败）。');
+    if (work.scenes && !work.compiled) out.push('作品解析到了但 compile_result 为空，积木没编译成功。');
+    if (!document.querySelector('#root canvas') && document.querySelector('.CUI-player-cover')) out.push('显示的是官方封面页，没能真正开始运行。');
+    if (!out.length) out.push('没命中已知症状，把完整日志发出来看。');
+    return out.map(function (s, i) { return (i + 1) + '. ' + s; }).join('\n');
+  }
+
+  function report() {
+    var kern = JSON.stringify(K.kernel || {});
+    var work = JSON.stringify(K.work || {});
+    var env = 'UA: ' + navigator.userAgent
+      + '\n视口: ' + innerWidth + '×' + innerHeight
+      + '\n来源: ' + location.href
+      + '\n父页: ' + (function () { try { return document.referrer || '(空)'; } catch (e) { return '(读不到)'; } })()
+      + '\n运行时长: ' + ((Date.now() - T0) / 1000).toFixed(1) + 's'
+      + '\n已渲染: ' + (document.querySelector('#root canvas') ? '是' : '否')
+      + '\ndocument.cookie 可读: ' + (function () { try { void document.cookie; return '是'; } catch (e) { return '否（沙盒）'; } })();
+    return '【Kitten4 播放器完整日志】\n'
+      + '构建: ' + (K.build || '?')
+      + '\n=== 概览 ===\n内核: ' + kern + '\n作品: ' + work + '\n路径: ' + location.pathname
+      + '\n\n=== 自动分析 ===\n' + analyze()
+      + '\n\n=== 阶段 ===\n' + (K.phase.join('\n') || '(无)')
+      + '\n\n=== 错误 (' + K.errors.length + ') ===\n' + (K.errors.join('\n') || '(无)')
+      + '\n\n=== 网络 (' + K.net.length + ') ===\n' + (K.net.join('\n') || '(无)')
+      + '\n\n=== 运行日志 (' + K.logs.length + ') ===\n' + (K.logs.join('\n') || '(无)')
+      + '\n\n=== 环境 ===\n' + env;
+  }
+  window.__k4pReport = report;
+
+  /* ===== 诊断面板 ===== */
+  var panel = null;
+  function openPanel(title) {
+    if (panel) { panel.scrollTop = 0; refresh(); return; }
+    panel = document.createElement('div');
+    panel.style.cssText = 'position:fixed;inset:0;z-index:100001;background:#0b0d12;color:#c9d3e0;'
+      + 'font:12px/1.6 ui-monospace,Consolas,monospace;padding:16px 18px;overflow:auto;box-sizing:border-box';
+    panel.innerHTML = '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">'
+      + '<span style="color:#ff9f6b;font-size:14px">' + title + '</span>'
+      + '<button id="k4p-copy" style="background:#1c2130;border:1px solid #39435a;color:#c9d3e0;border-radius:8px;'
+      + 'padding:6px 12px;cursor:pointer;font-size:12px">一键复制全部日志</button>'
+      + '<button id="k4p-down" style="background:#1c2130;border:1px solid #39435a;color:#c9d3e0;border-radius:8px;'
+      + 'padding:6px 12px;cursor:pointer;font-size:12px">下载日志文件</button>'
+      + '<span id="k4p-copied" style="color:#6ee7a8;display:none"></span>'
+      + '<button id="k4p-close" style="margin-left:auto;background:transparent;border:1px solid #39435a;color:#8b9bb0;'
+      + 'border-radius:8px;padding:6px 12px;cursor:pointer;font-size:12px">关闭</button>'
+      + '</div><pre id="k4p-body" style="white-space:pre-wrap;word-break:break-word;margin:0"></pre>';
+    document.body.appendChild(panel);
+
+    function refresh() {
+      var pre = panel.querySelector('#k4p-body');
+      if (pre) pre.textContent = report();
+    }
+    window.__k4pRefresh = refresh;
+    refresh();
+
+    panel.querySelector('#k4p-close').addEventListener('click', function () {
+      try { panel.remove(); } catch (e) {}
+      panel = null;
+    });
+    panel.querySelector('#k4p-down').addEventListener('click', function () {
+      try {
+        var blob = new Blob([report()], { type: 'text/plain;charset=utf-8' });
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'kitten4-player-log.txt';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(function () { try { URL.revokeObjectURL(a.href); a.remove(); } catch (e) {} }, 2000);
+      } catch (e) {
+        K.log('error', '下载日志失败: ' + ((e && e.message) || e));
+      }
+    });
+    panel.querySelector('#k4p-copy').addEventListener('click', function () {
+      var text = report();
+      var hint = panel.querySelector('#k4p-copied');
+      copyText(text).then(function (ok) {
+        if (!hint) return;
+        hint.style.display = 'inline';
+        hint.textContent = ok ? '已复制到剪贴板' : '已全选日志，请按 Ctrl+C 复制';
+        setTimeout(function () { hint.style.display = 'none'; }, 6000);
+      });
+    });
+  }
+  window.__k4pOpenLog = function () { openPanel('Kitten4 播放器日志'); };
+
+  // 右下角常驻入口：任何时候都能拉完整日志
+  (function () {
+    var b = document.createElement('div');
+    b.id = 'k4p-logbtn';
+    b.title = '查看播放器日志';
+    b.textContent = 'ⓘ';
+    b.addEventListener('click', function () { openPanel('Kitten4 播放器日志'); });
+    document.body.appendChild(b);
+  })();
+
+  /* 启动提示文案 */
+  (function () {
+    function setText(t, isErr) {
+      var b = document.getElementById('k4p-boot');
+      if (!b) return;
+      if (isErr) b.classList.add('err');
+      var s = b.querySelector('span');
+      if (s) s.textContent = t;
+    }
+    window.__k4pSetBoot = setText;
+    setTimeout(function () { if (!K.ready) { setText('正在编译作品…（首次播放需要几秒）', false); phase('提示：编译中'); } }, 8000);
+    setTimeout(function () { if (!K.ready) { setText('这个作品加载得有点慢，或该作品暂不支持此播放器。', true); phase('提示：加载超时'); } }, 30000);
+  })();
+
+  /* 自动开始播放：封面本身也是 #root 的子节点，所以要按 canvas 判断并持续点 */
+  (function autoStart() {
+    var t0 = Date.now();
+    var timer = setInterval(function () {
+      var root = document.getElementById('root');
+      if ((root && root.querySelector('canvas')) || Date.now() - t0 > 40000) { clearInterval(timer); return; }
+      var btn = document.querySelector('.CUI-player-cover-play-btn');
+      if (btn) { try { btn.click(); } catch (e) {} return; }
+      var cover = document.querySelector('.CUI-player-cover');
+      if (cover) { try { cover.click(); } catch (e) {} }
+    }, 600);
+  })();
+
+  /* 渲染成功则收起遮罩；失败则摊开诊断 */
+  (function () {
+    var t0 = Date.now();
+    var boot = document.getElementById('k4p-boot');
+    var timer = setInterval(function () {
+      var root = document.getElementById('root');
+      if (root && root.querySelector('canvas')) {
+        clearInterval(timer);
+        K.ready = true;
+        phase('画面已渲染');
+        try { parent.postMessage({ __k4p: 'ready', ok: true }, '*'); } catch (e) {}
+        if (boot) {
+          boot.classList.add('hide');
+          setTimeout(function () { try { boot.remove(); } catch (e) {} }, 400);
+        }
+        return;
+      }
+      if (Date.now() - t0 > 25000) {
+        clearInterval(timer);
+        phase('25s 未出现画面');
+        try { parent.postMessage({ __k4p: 'ready', ok: false, errors: K.errors.slice(0, 5) }, '*'); } catch (e) {}
+        openPanel('Kitten4 播放器没有渲染出画面');
+      }
+    }, 120);
+  })();
+})();
+</script>
+
+<!-- 迷你服务层：伪造 /new/<token> 等接口（必须先于内核） -->
+<script type="text/javascript" src="/k4p/shim.js"></script>
+<!-- 内核装载：从缓存里把 player_v2 / runtime / vendors 执行起来 -->
+<script type="text/javascript" src="/k4p/kernel-loader.js"></script>
+<!-- 作品装载与页面内编译 -->
+<script type="text/javascript" src="/k4p/compile-core.js"></script>
+<script type="text/javascript" src="/k4p/boot.js"></script>
+<!-- 积木错误隔离（必须先于播放器内核） -->
+<script type="text/javascript" src="/k4p/resilience.js"></script>
+<!-- 云数据身份 -->
+<script type="text/javascript" src="/k4p/cloud.js"></script>
+</body>
+</html>

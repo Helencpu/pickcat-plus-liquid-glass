@@ -1,6 +1,6 @@
 # 🐾 pickcat PRO
 
-![Version](https://img.shields.io/badge/Version-v1.3.4-blue.svg)
+![Version](https://img.shields.io/badge/Version-v1.3.5-blue.svg)
 ![Manifest](https://img.shields.io/badge/Manifest-V3-purple.svg)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
 ![Build](https://img.shields.io/badge/build-none-lightgrey.svg)
@@ -174,6 +174,14 @@ v2.1.0 改了目录结构（新增 `sandbox.html` / `sandbox.js` / `workshop/`�
 
 ## 📝 更新日志
 
+### v1.3.5
+
+- 🐱 **Kitten4 播放器改为「提前探路」**：新增 `player-swap-early.js`（document_start），页面一出现就去取作品信息，播放器接管不再等网络，明显减少「点开作品进了官方播放器」的竞速漏网。
+- 🧱 **接管改为覆盖层**：不再和站点抢同一个 iframe 的 `src`。检测到被改回两次，就在官方播放器区域铺一层自己的 iframe 并对准尺寸，官方那个置空隐藏；站点重建 iframe 时覆盖层会自动重新对准。
+- 🔍 **播放器日志入口挪到右上角**：原先在右下角会挡住播放器「缩小」按钮，现改到右上角。
+- 🧾 播放器诊断新增「构建号」，出问题时能一眼确认装的是哪一版。
+- 🏷 版本号 1.3.5。
+
 ### v1.3.4
 
 - ✍️ **新增发帖富文本编辑器**（`/forum/editor`）：用自建工具栏替换站点原生工具栏，像 Word 一样插一级到四级标题、加粗/斜体/删除线/下划线、文字颜色与高亮、对齐、有序/无序/任务列表、引用、行内代码与代码块、表格、分割线、链接、图片、作品、B 站视频、表情、公式、查找替换、全屏。编辑区里 Markdown 实时渲染成看得见的样子，提交前自动写回标准 Markdown 给站点。
@@ -182,6 +190,7 @@ v2.1.0 改了目录结构（新增 `sandbox.html` / `sandbox.js` / `workshop/`�
 - 🖍 **背景高亮改成开关式**：和加粗一样按一下进入高亮状态、按钮亮起，接着敲的字自带底色；再按一下取消，右键 / `Shift + 点击` 换颜色。
 - 🗂 **模板库 / 草稿箱**移到站点「发布」按钮正下方，两个按钮等分宽度、整行与发布按钮同宽。
 - 💾 **离开自动存草稿**：在编辑页点标题 / 返回 / 取消、站内跳走或直接关标签页时，只要正文有改动就自动存一条「自动草稿」进草稿箱（同一条滚动更新，不刷屏），下次打开编辑页会提示。
+- 🧳 **设置包导出 / 导入**：关于页可一键把所有 `pickcat*` 设置（开关、主题、快捷键、输入增强、字体与扩展包选择、自定义背景与 Logo 图片）导出成一个 JSON，换电脑或重装后导入即可还原，不用逐项重开；导入前会确认覆盖，导完可直接刷新生效。
 - 🎵 **网易云音乐**：工具栏「插入」里新增 ♫ 按钮，粘贴歌曲链接或 ID 即可，按站点官方格式（整行裸链接）提交后自动变成播放器；直接在编辑区粘贴 `music.163.com` 链接也会被识别成音乐块。
 - 🐱 **适配站点新品牌区**：站点把左上角 logo 换成了「猫头标 + PICKCAT 字标」两张图（`pickcat-header-mark.png` / `pickcat-wordmark.svg`），旧选择器只认 `pickcat-logo` 单图，导致「站点 Logo 替换」失效。现在：
   - 默认显示站点新版 logo（首次升级会自动关掉「启用 Logo 替换」，已填的图片保留）；

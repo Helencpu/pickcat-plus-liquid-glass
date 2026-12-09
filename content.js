@@ -2993,6 +2993,13 @@ function transformCategoriesToList() {
 }
 
 // ==========================================
+// 模块 3.5：侧栏（保持站点原生，不再做拖拽排序）
+// ==========================================
+// 之前这里做过「卡片可拖动排序」，但在站点上反复出现动画错位、换位来回抽搐、
+// 拖拽期间连带页面重渲染异常的问题，现已整段移除：侧栏完全交回站点自己管，
+// 不注入按钮、不拦截指针、不写顺序，用户看到的就是官方原生的「板块入口 / 创作」两栏。
+
+// ==========================================
 // 模块 4：输入增强（加后缀）
 // ==========================================
 const SUFFIX_ENABLED_KEY = 'pickcat_enabled';
@@ -4239,6 +4246,8 @@ const PACK_CDNS = [
     'https://raw.githubusercontent.com/Helencpu/pickcat-plus-liquid-glass/main/packs/'
 ];
 const PACK_ID_RE = /^[a-z0-9][a-z0-9._-]{1,48}$/i;
+// 功能型扩展包（内核代码随扩展内置，只能来自这份白名单，不接受任意远程包）
+const PACK_PLAYER_IDS = ['kitten-player'];
 const PACK_FONT_ID_RE = /^[a-z0-9-]{1,32}$/i;
 const PACK_FONT_STYLE_ID = 'pickcat-font-style';
 const PACK_FONT_LINK_PREFIX = 'pickcat-font-css-';
@@ -4298,11 +4307,34 @@ async function packFetchJSON(rel) {
     throw new Error(lastErr);
 }
 
+// 只读扩展内置副本（功能型扩展包一定在本地，不用等远程）
+async function packFetchLocal(rel) {
+    const path = String(rel || '').replace(/^\/+/, '');
+    if (!/^[A-Za-z0-9._\/-]+$/.test(path) || path.indexOf('..') >= 0) throw new Error('包路径不合法');
+    const res = await fetch(chrome.runtime.getURL('packs/' + path), { cache: 'no-store' });
+    if (!res.ok) throw new Error('内置包缺失：' + path);
+    return await res.json();
+}
+
 // 远程内容一律当不可信：字段白名单 + 长度上限 + 字体家族字符校验
 function packSanitizePack(raw) {
     if (!raw || typeof raw !== 'object') return null;
     const id = String(raw.id == null ? '' : raw.id).trim();
     if (!PACK_ID_RE.test(id)) return null;
+    if (raw.type === 'player') {
+        if (PACK_PLAYER_IDS.indexOf(id) < 0) return null;
+        return {
+            id: id,
+            type: 'player',
+            name: String(raw.name == null ? id : raw.name).slice(0, 24),
+            version: String(raw.version == null ? '1.0.0' : raw.version).slice(0, 16),
+            author: String(raw.author == null ? 'Helencpu' : raw.author).slice(0, 24),
+            desc: '',
+            entry: 'player.html',
+            engine: 'k4',
+            builtin: true
+        };
+    }
     if (raw.type !== 'font') return null;
     const pack = {
         id: id,
@@ -4509,13 +4541,48 @@ function packRender() {
 async function packInstall(meta) {
     if (!meta || !meta.id) throw new Error('缺少包信息');
     packStatus('正在下载 ' + (meta.name || meta.id) + ' …');
-    const raw = await packFetchJSON(meta.file || (meta.id + '.json'));
+    const packFile = meta.file || (meta.id + '.json');
+    const raw = (PACK_PLAYER_IDS.indexOf(meta.id) >= 0)
+        ? await packFetchLocal(packFile)
+        : await packFetchJSON(packFile);
     const pack = packSanitizePack(raw);
     if (!pack) throw new Error('包格式不正确');
     pack.desc = String(meta.desc || '').slice(0, 160);
     pack.installedAt = Date.now();
     packInstalled[pack.id] = pack;
     await packSave({ [PACKS_KEY]: packInstalled });
+
+    // 内核不随扩展打包，安装时按需下载一次并缓存
+    if (pack.type === 'player') {
+        packStatus('正在下载 ' + pack.name + ' 内核（约 4.8 MB，只需一次）…');
+        // 刚重载扩展时后台可能还没跑起来，会回 "No SW"，重试几次再报错
+        const resp = await new Promise(function (r) {
+            let tries = 0;
+            function once() {
+                tries++;
+                try {
+                    chrome.runtime.sendMessage({ type: 'k4p-kernel' }, function (res) {
+                        const err = chrome.runtime.lastError;
+                        const msg = String((err && err.message) || (res && res.error) || '');
+                        if ((err || !res || !res.ok) && tries < 4 && /No SW|Receiving end|message port/i.test(msg)) {
+                            setTimeout(once, 700);
+                            return;
+                        }
+                        r({ err: err, res: res, msg: msg });
+                    });
+                } catch (e) { r({ err: e, res: null, msg: String((e && e.message) || e) }); }
+            }
+            once();
+        });
+        if (resp.err || !resp.res || !resp.res.ok) {
+            packStatus('内核下载失败：' + (resp.msg || '未知错误') + '，可先卸载再重装重试');
+        } else {
+            packStatus('已安装 ' + pack.name + '，内核已就绪（' + (resp.res.cached ? '本地缓存' : '刚下载完成') + '）');
+        }
+        packRender();
+        return;
+    }
+
     packStatus('已安装 ' + pack.name + '，字体现在可以选了');
     packRender();
 }
@@ -4538,14 +4605,35 @@ function packStatusSummary() {
 
 async function packLoadIndex() {
     packStatus('正在连接拓展包源…');
-    try {
-        const idx = await packFetchJSON('index.json');
-        if (!idx || !Array.isArray(idx.packs)) throw new Error('列表格式不对');
-        packIndex = idx;
+    // 内置清单永远要参与合并，否则随扩展发布的功能包（如 Kitten4 播放器）永远看不到
+    let local = null;
+    try { local = await packFetchLocal('index.json'); } catch (e) { local = null; }
+    let remote = null;
+    try { remote = await packFetchJSON('index.json'); } catch (e) { remote = null; }
+
+    const seen = {};
+    const merged = [];
+    ((remote && remote.packs) || []).forEach(function (p) {
+        if (!p || !p.id || seen[p.id]) return;
+        seen[p.id] = 1;
+        merged.push(p);
+    });
+    ((local && local.packs) || []).forEach(function (p) {
+        if (!p || !p.id || seen[p.id]) return;
+        seen[p.id] = 1;
+        merged.push(p);
+    });
+
+    if (merged.length) {
+        packIndex = {
+            schema: (remote && remote.schema) || (local && local.schema) || 1,
+            updated: (remote && remote.updated) || (local && local.updated) || '',
+            packs: merged
+        };
         packIndexAt = Date.now();
         packStatusSummary();
-    } catch (e) {
-        packStatus('连接失败：' + ((e && e.message) || '未知错误') + '，可稍后点「🌐 同步」');
+    } else {
+        packStatus('连接失败，可稍后点「🌐 同步」重试');
     }
     packRender();
 }
@@ -5864,7 +5952,7 @@ function createSettingsPanel() {
                         </div>
                         <div class="section-title" style="margin-top:14px;">现有版本</div>
                         <div class="row-card" style="flex-direction: column; align-items: flex-start; gap: 12px;">
-                            <h3 style="margin:0; color:var(--text-main);">pickcat PRO V1.3.4</h3>
+                            <h3 style="margin:0; color:var(--text-main);">pickcat PRO V1.3.5</h3>
                             <p style="margin:0; font-size:13px; color:var(--text-muted); line-height:1.6;">
                                 基于社区版定制的个人增强版：液态玻璃主题、苹果式动效，<br>
                                 支持站点 Logo 替换与自定义背景。由 Helencpu 独立维护。
@@ -5892,6 +5980,19 @@ function createSettingsPanel() {
                                 <span id="updateStatus" class="row-desc" style="flex:1; min-width:120px;">尚未检测</span>
                             </div>
                             <a href="https://pickcat.dao3.fun/forum/post/01a114db-5507-7fb6-8fba-471fc74646d0" target="_blank" rel="noopener" style="font-size:12px; color:var(--primary); text-decoration:none;">查看更新帖 →</a>
+                        </div>
+                        <div class="section-title" style="margin-top:14px;">设置包</div>
+                        <div class="row-card" style="flex-direction: column; align-items: stretch; gap: 10px;">
+                            <div class="row-info">
+                                <div class="row-title">导出 / 导入设置</div>
+                                <div class="row-desc">把开关、主题、快捷键、输入增强、字体与扩展包选择、自定义背景和 Logo 图片一起打包成一个 JSON；换电脑时导入即可，不用逐项重开</div>
+                            </div>
+                            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                                <button id="exportSettingsBtn" class="btn-secondary" style="flex:1; min-width:120px;">⬇️ 导出设置</button>
+                                <button id="importSettingsBtn" class="btn-secondary" style="flex:1; min-width:120px;">⬆️ 导入设置</button>
+                            </div>
+                            <input id="importSettingsFile" type="file" accept=".json,application/json" style="display:none;">
+                            <span id="settingsPackStatus" class="row-desc" style="min-height:16px;">尚未导出 / 导入</span>
                         </div>
                         <div style="margin-top:16px; width:100%; display:flex; gap:8px;">
                             <button id="resetAllBtn" style="flex:1; padding:10px; background:#ef4444; color:white; border:none; border-radius:8px; cursor:pointer; font:inherit;">🔄 重置所有设置</button>
@@ -6750,7 +6851,7 @@ function createSettingsPanel() {
     const updateStatusEl = shadow.getElementById('updateStatus');
     const UPDATE_AUTO_KEY = 'pickcatUpdateAuto';
     const UPDATE_INFO_KEY = 'pickcatUpdateInfo';
-    let CUR_VER = '1.3.4';
+    let CUR_VER = '1.3.5';
     try { CUR_VER = chrome.runtime.getManifest().version || CUR_VER; } catch (e) { /* ignore */ }
 
     function updateSay(text, tone) {
@@ -7011,6 +7112,135 @@ function createSettingsPanel() {
 
     if (resetCancelBtn) {
         resetCancelBtn.addEventListener('click', disarmReset);
+    }
+
+    // ===== 设置包：导出 / 导入 =====
+    const exportSettingsBtn = shadow.getElementById('exportSettingsBtn');
+    const importSettingsBtn = shadow.getElementById('importSettingsBtn');
+    const importSettingsFile = shadow.getElementById('importSettingsFile');
+    const settingsPackStatus = shadow.getElementById('settingsPackStatus');
+    // 只排除纯缓存，别的一律带上（图片本来就是 dataURL，会一起进 JSON）
+    const SETTINGS_PACK_SKIP = ['pickcatWeatherCache', 'pickcatUpdateInfo'];
+
+    function settingsPackSay(text, tone) {
+        if (!settingsPackStatus) return;
+        settingsPackStatus.textContent = text;
+        settingsPackStatus.style.color = tone === 'bad' ? '#d7263d' : (tone === 'ok' ? 'var(--accent)' : '');
+    }
+
+    function collectSettingsData(cb) {
+        chrome.storage.local.get(null, (items) => {
+            const data = {};
+            Object.keys(items || {}).forEach((k) => {
+                if (!/^pickcat/i.test(k)) return;
+                if (SETTINGS_PACK_SKIP.indexOf(k) >= 0) return;
+                data[k] = items[k];
+            });
+            cb(data);
+        });
+    }
+
+    function stampNow() {
+        const d = new Date();
+        const p = (n) => String(n).padStart(2, '0');
+        return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes());
+    }
+
+    if (exportSettingsBtn) {
+        exportSettingsBtn.addEventListener('click', () => {
+            collectSettingsData((data) => {
+                const keys = Object.keys(data);
+                if (!keys.length) {
+                    settingsPackSay('当前没有可导出的设置', 'bad');
+                    return;
+                }
+                const payload = {
+                    app: 'pickcat PRO',
+                    type: 'settings-pack',
+                    version: CUR_VER,
+                    exportedAt: new Date().toISOString(),
+                    count: keys.length,
+                    data
+                };
+                let text;
+                try {
+                    text = JSON.stringify(payload, null, 2);
+                } catch (e) {
+                    settingsPackSay('导出失败：' + e.message, 'bad');
+                    return;
+                }
+                const blob = new Blob([text], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'pickcat-settings-v' + CUR_VER + '-' + stampNow() + '.json';
+                a.style.display = 'none';
+                (document.body || document.documentElement).appendChild(a);
+                a.click();
+                setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 3000);
+                const kb = (blob.size / 1024).toFixed(1);
+                const hasImg = keys.some((k) => /Base64|Logo|Cursor/i.test(k));
+                settingsPackSay('已导出 ' + keys.length + ' 项设置（' + kb + ' KB' + (hasImg ? '，含图片' : '') + '）', 'ok');
+                showToast('设置包已导出：' + keys.length + ' 项');
+            });
+        });
+    }
+
+    if (importSettingsBtn && importSettingsFile) {
+        importSettingsBtn.addEventListener('click', () => importSettingsFile.click());
+        importSettingsFile.addEventListener('change', () => {
+            const file = importSettingsFile.files && importSettingsFile.files[0];
+            importSettingsFile.value = '';
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = () => {
+                let raw;
+                try {
+                    raw = JSON.parse(String(reader.result || ''));
+                } catch (e) {
+                    settingsPackSay('导入失败：不是有效的 JSON 文件', 'bad');
+                    showToast('导入失败：JSON 解析出错');
+                    return;
+                }
+                const src = raw && typeof raw === 'object' && raw.data && typeof raw.data === 'object' ? raw.data : raw;
+                if (!src || typeof src !== 'object') {
+                    settingsPackSay('导入失败：文件里没有设置内容', 'bad');
+                    return;
+                }
+                const clean = {};
+                Object.keys(src).forEach((k) => {
+                    if (/^pickcat/i.test(k)) clean[k] = src[k];
+                });
+                const keys = Object.keys(clean);
+                if (!keys.length) {
+                    settingsPackSay('导入失败：没有 pickcat 设置项', 'bad');
+                    return;
+                }
+                let when = '';
+                if (raw && raw.exportedAt) {
+                    try { when = new Date(raw.exportedAt).toLocaleString('zh-CN'); } catch (e) { /* ignore */ }
+                }
+                const ok = window.confirm('将导入 ' + keys.length + ' 项设置，并覆盖当前同名设置' +
+                    (when ? '（导出于 ' + when + '）' : '') + '。\n\n继续导入吗？');
+                if (!ok) {
+                    settingsPackSay('已取消导入');
+                    return;
+                }
+                chrome.storage.local.set(clean, () => {
+                    refreshPanelUI();
+                    loadAllConfigs();
+                    settingsPackSay('已导入 ' + keys.length + ' 项，刷新页面后全部生效', 'ok');
+                    showToast('设置已导入：' + keys.length + ' 项');
+                    if (window.confirm('已导入 ' + keys.length + ' 项设置。\n\n立即刷新页面让全部功能生效吗？')) {
+                        location.reload();
+                    }
+                });
+            };
+            reader.onerror = () => {
+                settingsPackSay('导入失败：读取文件出错', 'bad');
+            };
+            reader.readAsText(file);
+        });
     }
 
     refreshPanelUI();

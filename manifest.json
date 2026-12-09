@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "pickcat PRO",
-  "version": "1.3.4",
+  "version": "1.3.5",
   "description": "更好的 PICKCAT 社区体验！",
   "permissions": [
     "storage",
@@ -53,6 +53,33 @@
         "https://pickcat.dao3.fun/*"
       ],
       "js": [
+        "subscribe.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://pickcat.dao3.fun/*"
+      ],
+      "js": [
+        "player-swap-early.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://pickcat.dao3.fun/*"
+      ],
+      "js": [
+        "player-swap.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://pickcat.dao3.fun/*"
+      ],
+      "js": [
         "onboarding.js"
       ],
       "run_at": "document_idle"
@@ -70,11 +97,12 @@
   ],
   "sandbox": {
     "pages": [
-      "sandbox.html"
+      "sandbox.html",
+      "player.html"
     ]
   },
   "content_security_policy": {
-    "sandbox": "sandbox allow-scripts allow-forms allow-modals; script-src 'self' 'unsafe-inline' 'unsafe-eval'; connect-src 'none'; child-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'self' blob:; img-src data: blob:; media-src 'none'; font-src data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"
+    "sandbox": "sandbox allow-scripts allow-forms allow-modals; script-src 'self' 'unsafe-inline' 'unsafe-eval'; connect-src https: data: blob:; child-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'self' blob:; img-src 'self' data: blob: https:; media-src https: blob: data:; font-src 'self' data: https:; style-src 'self' 'unsafe-inline' https:; form-action 'none'; base-uri 'none'"
   },
   "web_accessible_resources": [
     {
@@ -86,6 +114,8 @@
         "icons/dao3.png",
         "sandbox.html",
         "sandbox.js",
+        "player.html",
+        "k4p/*",
         "workshop/*",
         "workshop/packs/*",
         "packs/*"
