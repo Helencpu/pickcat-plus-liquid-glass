@@ -66,7 +66,7 @@ html.pickcat-theme-halloween body {
     color: var(--ui-text);
 }
 
-/* 页面根容器透明化，露出 body 上的明月与剪影背景 */
+/* 页面根容器透明化，露出 body 上的明月与剪影背景（html 的底色也放开） */
 html.pickcat-theme-halloween,
 html.pickcat-theme-halloween #__nuxt,
 html.pickcat-theme-halloween #__next,
@@ -177,6 +177,8 @@ html.pickcat-theme-halloween input[type="search"] {
     color: var(--ui-text) !important;
 }
 html.pickcat-theme-halloween input[placeholder*="搜索"]::placeholder { color: #9e7fc6 !important; }
+
+/* ---- 选项卡（关注/推荐/最新）活跃项用主题色自动呈现 ---- */
 
 /* ---- 滚动条 ---- */
 html.pickcat-theme-halloween *::-webkit-scrollbar { width: 10px; height: 10px; }

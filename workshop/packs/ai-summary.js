@@ -2,7 +2,10 @@
  * 创意工坊插件：✨ AI 总结
  * id: ai-summary   version: 1.0.0
  *
- * 运行在 PICKCAT Plus 沙盒里，只能通过 PickcatPlus 这套 API 干活。
+ * 运行在 PICKCAT Plus 沙盒里，只能通过 PickcatPlus 这套 API 干活：
+ *   - 拿不到 chrome.* / Cookie / 你的账号
+ *   - 网络只允许打清单里 hosts 白名单内的域名
+ *   - API Key 存在 storage 里，只在你自己点「总结」时才发出去
  * ============================================================ */
 
 const buttonId = await PickcatPlus.addInteractionButton(
@@ -110,7 +113,7 @@ async function onSummarize() {
     }
 }
 
-// 去掉模型偶尔返回的 Markdown 装饰
+// 去掉模型偶尔返回的 Markdown 装饰，保持卡片里干净
 function tidy(s) {
     return String(s)
         .replace(/^#{1,6}\s*/gm, '')
@@ -119,6 +122,7 @@ function tidy(s) {
         .trim();
 }
 
+// 没填 Key 时，提示用户去工坊设置里填（点一下按钮回主面板）
 function openSettingsHint() {
     PickcatPlus.log('需要配置 API Key');
 }
