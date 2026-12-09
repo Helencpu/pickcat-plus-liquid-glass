@@ -1,0 +1,38 @@
+{
+  "id": "kitten-player",
+  "type": "player",
+  "name": "Kitten4 播放器",
+  "version": "1.0.0",
+  "author": "Helencpu",
+  "entry": "player.html",
+  "engine": "k4",
+  "cdn": "https://kn-cdn.codemao.cn/kn/build/",
+  "main": [
+    "player_v2.2d180c468559fbd29528.js",
+    "runtime.f42f527f119e09010b85.js",
+    "vendors.d00f4bd454a6352e9d71.js"
+  ],
+  "files": [
+    "player_v2.2d180c468559fbd29528.js",
+    "runtime.f42f527f119e09010b85.js",
+    "vendors.d00f4bd454a6352e9d71.js",
+    "0.9e3e5f035172239b40f8.js",
+    "1.87008faf812ac328c917.js",
+    "2.b8370041782df6e86958.js",
+    "3.f450749220a6cc2958de.js",
+    "4.005c65b1ce43ca5ec09d.js",
+    "5.eeee5187be43dc806174.js",
+    "6.a1790042a99fc902a425.js",
+    "7.1a5978cff424b37d826e.js",
+    "8.d2bd35582c407a4d3741.js",
+    "9.c396696e9dc71e25b012.js",
+    "10.821e50e2bcfda34fbfc9.js",
+    "11.477512e6f03fd2f6f3c5.js",
+    "12.ace4a2f0ec176b3a9956.js",
+    "13.c909e2ac8661bc330299.js",
+    "14.c95e6f2ddd61fb701d0e.js",
+    "15.ef2ebd02e0e2fd9a5590.js",
+    "player_v2__3ffeebbd0c789e8d9422.css",
+    "5__53eae3991ded6ed5961c.css"
+  ]
+}

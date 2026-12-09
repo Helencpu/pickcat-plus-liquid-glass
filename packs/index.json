@@ -6,8 +6,11 @@
       "id": "font-cn-basic",
       "type": "font",
       "name": "中文办公字体包",
+      "emoji": "🖋",
       "version": "1.0.0",
+      "author": "Helencpu",
       "size": "约 8 KB",
+      "tags": ["字体", "中文字体", "办公"],
       "desc": "楷体 / 仿宋 / 等线 / 幼圆，调用系统自带的字体，装完立刻能选，不占空间。",
       "file": "font-cn-basic.json"
     },
@@ -15,8 +18,11 @@
       "id": "font-lxgw",
       "type": "font",
       "name": "霞鹜文楷",
+      "emoji": "✒️",
       "version": "1.0.0",
+      "author": "Helencpu",
       "size": "按需加载",
+      "tags": ["字体", "中文字体", "楷体"],
       "desc": "开源中文楷体字库，网页字体分片加载并缓存，第一次套用会稍微慢一点。",
       "file": "font-lxgw.json"
     },
@@ -24,10 +30,25 @@
       "id": "font-code",
       "type": "font",
       "name": "等宽编程字体包",
+      "emoji": "⌨️",
       "version": "1.0.0",
+      "author": "Helencpu",
       "size": "约 120 KB",
+      "tags": ["字体", "等宽", "编程"],
       "desc": "JetBrains Mono 与 Consolas，代码、数字和英文更整齐，看帖子里的代码更舒服。",
       "file": "font-code.json"
+    },
+    {
+      "id": "kitten-player",
+      "type": "player",
+      "name": "Kitten4 播放器",
+      "emoji": "🐱",
+      "version": "1.0.0",
+      "author": "Helencpu",
+      "size": "内核随扩展内置",
+      "tags": ["播放器", "Kitten4", "内核"],
+      "desc": "把 Kitten4 作品交给本地内核播放，比官网播放器加载更快、支持离线编译与云数据。只有作品页检测到 KITTEN4 作品时才接管，其它作品仍用站点原版播放器。",
+      "file": "kitten-player.json"
     }
   ]
 }
