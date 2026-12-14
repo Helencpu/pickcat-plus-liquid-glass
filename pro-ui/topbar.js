@@ -40,7 +40,11 @@
                 -webkit-backdrop-filter: blur(30px) saturate(185%);
                 backdrop-filter: blur(30px) saturate(185%);
                 font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", sans-serif;
-                transition: box-shadow .3s ease, background .3s ease;
+                transition: box-shadow .3s ease, background .3s ease, height .42s cubic-bezier(.2,.8,.2,1);
+            }
+            /* 小组件悬停展开时让横条一起长高，否则卡片详情会被横条边界裁掉 */
+            #${BAR_ID}:has(#${WIDGET_ID}.expanded) {
+                height: 118px;
             }
             html.dark #${BAR_ID} {
                 background:
