@@ -23,7 +23,7 @@
   "content_scripts": [
     {
       "matches": [
-        "https://pickcat.dao3.fun/*"
+        "https://pickcat.dao3.fun/*", "https://shequ.pickcat.com/*"
       ],
       "js": [
         "content.js"
@@ -32,7 +32,7 @@
     },
     {
       "matches": [
-        "https://pickcat.dao3.fun/*"
+        "https://pickcat.dao3.fun/*", "https://shequ.pickcat.com/*"
       ],
       "js": [
         "pro-ui/topbar.js"
@@ -41,7 +41,7 @@
     },
     {
       "matches": [
-        "https://pickcat.dao3.fun/*"
+        "https://pickcat.dao3.fun/*", "https://shequ.pickcat.com/*"
       ],
       "js": [
         "push.js"
@@ -50,7 +50,7 @@
     },
     {
       "matches": [
-        "https://pickcat.dao3.fun/*"
+        "https://pickcat.dao3.fun/*", "https://shequ.pickcat.com/*"
       ],
       "js": [
         "subscribe.js"
@@ -59,7 +59,7 @@
     },
     {
       "matches": [
-        "https://pickcat.dao3.fun/*"
+        "https://pickcat.dao3.fun/*", "https://shequ.pickcat.com/*"
       ],
       "js": [
         "player-swap-early.js"
@@ -68,7 +68,7 @@
     },
     {
       "matches": [
-        "https://pickcat.dao3.fun/*"
+        "https://pickcat.dao3.fun/*", "https://shequ.pickcat.com/*"
       ],
       "js": [
         "player-swap.js"
@@ -77,7 +77,7 @@
     },
     {
       "matches": [
-        "https://pickcat.dao3.fun/*"
+        "https://pickcat.dao3.fun/*", "https://shequ.pickcat.com/*"
       ],
       "js": [
         "onboarding.js"
@@ -86,20 +86,10 @@
     },
     {
       "matches": [
-        "https://pickcat.dao3.fun/*"
+        "https://pickcat.dao3.fun/*", "https://shequ.pickcat.com/*"
       ],
       "js": ["ai-image.js", "ai-detect.js"],
       "run_at": "document_idle"
-    },
-    {
-      "matches": [
-        "https://pickcat.dao3.fun/*"
-      ],
-      "js": [
-        "editor/content.js"
-      ],
-      "run_at": "document_idle",
-      "all_frames": true
     }
   ],
   "sandbox": {
@@ -128,7 +118,7 @@
         "packs/*"
       ],
       "matches": [
-        "https://pickcat.dao3.fun/*"
+        "https://pickcat.dao3.fun/*", "https://shequ.pickcat.com/*"
       ]
     }
   ]

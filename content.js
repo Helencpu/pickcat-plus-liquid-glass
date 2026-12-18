@@ -12,6 +12,7 @@ let config = {
     maskEnabled: false,
     bgUrl: '',
     bgBase64: '',
+    bgMedia: null,
     cursorStyle: 'default',
     customCursor: '',
     widgets: [],
@@ -204,14 +205,231 @@ function startBgStrip() {
     }
 }
 
+// ==========================================
+// 动态背景：GIF / 视频
+// 静态图走 html 的 background-image；GIF 直链本来就会自己循环，也走背景图。
+// 但视频（以及本地上传、被压缩会丢帧的 GIF）必须是真的 DOM 节点，
+// 所以这里统一铺一层 fixed 媒体层：视频静音 + 自动循环，GIF 用 <img> 自动循环。
+// 本地文件存 IndexedDB（不占 chrome.storage 配额，也不进设置包）。
+// ==========================================
+const BG_MEDIA_DB = 'pickcat-bg-media';
+const BG_MEDIA_STORE = 'files';
+const BG_MEDIA_KEY = 'bg';
+const BG_MEDIA_LAYER_ID = 'pickcat-bg-media-layer';
+let bgMediaPlayUrl = '';
+let bgMediaCur = null;
+let bgMediaObjectUrl = '';
+let bgMediaWatchTimer = 0;
+
+function bgMediaParse(raw) {
+    let o = raw;
+    if (typeof raw === 'string') {
+        if (!raw) return null;
+        try { o = JSON.parse(raw); } catch (e) { return null; }
+    }
+    if (!o || typeof o !== 'object') return null;
+    const kind = o.kind === 'video' ? 'video' : (o.kind === 'gif' ? 'gif' : '');
+    if (!kind) return null;
+    return {
+        kind,
+        src: o.src === 'idb' ? 'idb' : 'url',
+        url: typeof o.url === 'string' ? o.url : '',
+        name: typeof o.name === 'string' ? o.name : '',
+        size: Number(o.size) || 0
+    };
+}
+
+// 从地址猜类型：站内图床的 /api/v1/files/xxx 没有扩展名，猜不出来就返回空
+function mediaKindFromUrl(u) {
+    const t = String(u || '').split('#')[0].split('?')[0].toLowerCase();
+    if (/\.gif$/.test(t)) return 'gif';
+    if (/\.(mp4|webm|ogv|ogg|m4v|mov)$/.test(t)) return 'video';
+    return '';
+}
+
+function bgMediaDb() {
+    return new Promise((resolve, reject) => {
+        let req;
+        try { req = indexedDB.open(BG_MEDIA_DB, 1); } catch (e) { reject(e); return; }
+        req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(BG_MEDIA_STORE)) db.createObjectStore(BG_MEDIA_STORE);
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error || new Error('indexedDB 打不开'));
+    });
+}
+
+function bgMediaIdb(op, payload) {
+    return bgMediaDb().then((db) => new Promise((resolve, reject) => {
+        let tx;
+        try { tx = db.transaction(BG_MEDIA_STORE, op === 'get' ? 'readonly' : 'readwrite'); } catch (e) { reject(e); return; }
+        const store = tx.objectStore(BG_MEDIA_STORE);
+        let req;
+        if (op === 'get') req = store.get(BG_MEDIA_KEY);
+        else if (op === 'put') req = store.put(payload, BG_MEDIA_KEY);
+        else req = store.delete(BG_MEDIA_KEY);
+        tx.oncomplete = () => { try { db.close(); } catch (e) { /* ignore */ } };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error || new Error('indexedDB 读写失败'));
+    }));
+}
+
+function ensureBgMediaStyle() {
+    let st = document.getElementById('pickcat-bg-media-style');
+    if (st) return st;
+    st = document.createElement('style');
+    st.id = 'pickcat-bg-media-style';
+    st.textContent = `
+        #${BG_MEDIA_LAYER_ID} { position: fixed !important; inset: 0 !important; z-index: -1 !important; pointer-events: none !important; overflow: hidden !important; display: none; }
+        #${BG_MEDIA_LAYER_ID}[data-on="1"] { display: block !important; }
+        #${BG_MEDIA_LAYER_ID} video, #${BG_MEDIA_LAYER_ID} img { width: 100% !important; height: 100% !important; object-fit: cover !important; object-position: center !important; display: block !important; }
+        #${BG_MEDIA_LAYER_ID}::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: transparent; }
+        #${BG_MEDIA_LAYER_ID}[data-mask="1"]::after { background: var(--pickcat-bg-media-mask, rgba(15, 15, 15, 0.85)); }
+    `;
+    (document.head || document.documentElement).appendChild(st);
+    return st;
+}
+
+function bgMediaLayer() {
+    let el = document.getElementById(BG_MEDIA_LAYER_ID);
+    if (!el) {
+        ensureBgMediaStyle();
+        el = document.createElement('div');
+        el.id = BG_MEDIA_LAYER_ID;
+        (document.body || document.documentElement).appendChild(el);
+    }
+    return el;
+}
+
+function stopBgMediaWatch() {
+    if (bgMediaWatchTimer) { clearInterval(bgMediaWatchTimer); bgMediaWatchTimer = 0; }
+}
+
+function clearBgMediaLayer() {
+    stopBgMediaWatch();
+    const el = document.getElementById(BG_MEDIA_LAYER_ID);
+    if (el) el.remove();
+    if (bgMediaObjectUrl) {
+        try { URL.revokeObjectURL(bgMediaObjectUrl); } catch (e) { /* ignore */ }
+        bgMediaObjectUrl = '';
+    }
+}
+
+function applyBgMediaLayer(media, playUrl, maskEnabled) {
+    if (!media || !playUrl) return false;
+    const el = bgMediaLayer();
+    const sig = media.kind + '|' + playUrl;
+    if (el.getAttribute('data-sig') !== sig) {
+        el.textContent = '';
+        if (media.kind === 'video') {
+            const v = document.createElement('video');
+            v.muted = true;
+            v.defaultMuted = true;
+            v.loop = true;
+            v.autoplay = true;
+            v.playsInline = true;
+            v.preload = 'auto';
+            v.setAttribute('muted', '');
+            v.setAttribute('autoplay', '');
+            v.setAttribute('loop', '');
+            v.setAttribute('playsinline', '');
+            v.setAttribute('disablepictureinpicture', '');
+            v.src = playUrl;
+            el.appendChild(v);
+        } else {
+            const img = document.createElement('img');
+            img.alt = '自定义动态背景';
+            img.src = playUrl;
+            el.appendChild(img);
+        }
+        el.setAttribute('data-sig', sig);
+    }
+    el.setAttribute('data-on', '1');
+    el.setAttribute('data-mask', maskEnabled ? '1' : '0');
+    el.style.setProperty('--pickcat-bg-media-mask', isDarkMode() ? 'rgba(15, 15, 15, 0.85)' : 'rgba(255, 255, 255, 0.85)');
+
+    const v = el.querySelector('video');
+    if (v) {
+        const kick = () => {
+            const p = v.play();
+            if (p && typeof p.catch === 'function') p.catch(() => { /* 需要用户手势时静默失败，巡检会再试 */ });
+        };
+        kick();
+        if (v.readyState < 2) v.addEventListener('loadeddata', kick, { once: true });
+        // 站点换页/重建节点或系统省电策略都可能把视频按暂停，轻量巡检兜住
+        stopBgMediaWatch();
+        bgMediaWatchTimer = setInterval(() => {
+            if (!v.isConnected) { stopBgMediaWatch(); return; }
+            if (document.hidden) return;
+            if (v.paused) kick();
+        }, 3000);
+    }
+    return true;
+}
+
+// 按配置解析出可播放地址：远程直接用，本地从 IndexedDB 取 Blob 造 objectURL
+function resolveBgMedia(done) {
+    const media = config.bgMedia;
+    if (!media) {
+        bgMediaCur = null;
+        bgMediaPlayUrl = '';
+        done('');
+        return;
+    }
+    if (media.src === 'url') {
+        const u = media.url ? normalizeImgInput(media.url) : '';
+        if (!u) {
+            bgMediaCur = null;
+            bgMediaPlayUrl = '';
+            done('empty');
+            return;
+        }
+        bgMediaCur = media;
+        bgMediaPlayUrl = u;
+        done('');
+        return;
+    }
+    bgMediaIdb('get').then((rec) => {
+        if (!rec || !rec.blob) {
+            bgMediaCur = null;
+            bgMediaPlayUrl = '';
+            done('missing');
+            return;
+        }
+        // 同一个本地文件（名字和大小都没变）就复用已造好的 objectURL，避免重复读盘和闪一下
+        if (bgMediaObjectUrl && bgMediaCur && bgMediaCur.src === 'idb' &&
+            bgMediaCur.name === media.name && bgMediaCur.size === media.size) {
+            bgMediaCur = media;
+            bgMediaPlayUrl = bgMediaObjectUrl;
+            done('');
+            return;
+        }
+        if (bgMediaObjectUrl) {
+            try { URL.revokeObjectURL(bgMediaObjectUrl); } catch (e) { /* ignore */ }
+        }
+        bgMediaObjectUrl = URL.createObjectURL(rec.blob);
+        bgMediaCur = media;
+        bgMediaPlayUrl = bgMediaObjectUrl;
+        done('');
+    }).catch(() => {
+        bgMediaCur = null;
+        bgMediaPlayUrl = '';
+        done('error');
+    });
+}
+
 function applyBackground(bgUrl, bgBase64, maskEnabled) {
     let finalUrl = bgBase64 ? bgBase64 : bgUrl;
+    // 动态背景（GIF / 视频）优先：铺一层真实媒体节点并让静态图背景让位
+    const mediaOk = applyBgMediaLayer(bgMediaCur, bgMediaPlayUrl, maskEnabled);
+    if (!mediaOk && document.getElementById(BG_MEDIA_LAYER_ID)) clearBgMediaLayer();
     // 关键：只有真的设了自定义背景，才允许把站点的背景层扒掉。
     // 否则（没设背景时）连 .bg-canvas 这种装饰层一起被 background-image:none 干掉，
     // 会导致「隐藏大猫」开关怎么切都看不到猫。
-    const hasBg = !!(finalUrl && String(finalUrl).trim().length >= 5);
+    const hasBg = mediaOk || !!(finalUrl && String(finalUrl).trim().length >= 5);
 
-    if (!hasBg) {
+    if (!hasBg || mediaOk) {
         document.documentElement.style.removeProperty('background-image');
         document.documentElement.style.removeProperty('background-size');
         document.documentElement.style.removeProperty('background-position');
@@ -255,7 +473,11 @@ function applyBackground(bgUrl, bgBase64, maskEnabled) {
     }
 }
 
-const SITE_ORIGIN = 'https://pickcat.dao3.fun';
+// 站点 2026-12 从 pickcat.dao3.fun 换到了 shequ.pickcat.com（旧域名仍会跳转），
+// 站内图床/接口一律按当前实际 origin 拼，别写死旧域名。
+const SITE_ORIGIN = /(^|\.)pickcat\.(com|dao3\.fun)$/i.test(location.hostname)
+    ? location.origin
+    : 'https://pickcat.dao3.fun';
 
 // 把用户贴进来的东西变成能直接用的图片地址：直链 / 站内图床 / 只贴图片 ID / data URI / CSS 值
 function normalizeImgInput(v) {
@@ -439,7 +661,7 @@ function applyGlassSite(enabled, bgUrl, bgBase64) {
         if (style) style.remove();
         return;
     }
-    const hasBg = !!(bgBase64 && String(bgBase64).trim().length >= 5) || !!(bgUrl && String(bgUrl).trim().length >= 5);
+    const hasBg = !!bgMediaPlayUrl || !!(bgBase64 && String(bgBase64).trim().length >= 5) || !!(bgUrl && String(bgUrl).trim().length >= 5);
     const isDark = isDarkMode();
 
     if (!style) {
@@ -5838,14 +6060,15 @@ function createSettingsPanel() {
                         <div class="section-title">🖼️ 自定义背景图</div>
                         <div class="row-card" style="flex-direction: column; align-items: stretch;">
                             <div class="input-group">
-                                <input type="text" id="bgInput" placeholder="图片 ID / ![图片ID] / 直链 / CSS 渐变...">
+                                <input type="text" id="bgInput" placeholder="图片 ID / 直链 / GIF / 视频链接 / CSS 渐变...">
                                 <button id="saveBgBtn">保存</button>
                             </div>
                             <div style="display:flex; gap:8px; margin-top:8px;">
-                                <input type="file" id="bgFileUpload" accept="image/*">
-                                <button id="uploadBgBtn" class="btn-secondary">📁 上传本地图片</button>
+                                <input type="file" id="bgFileUpload" accept="image/*,video/mp4,video/webm,video/ogg">
+                                <button id="uploadBgBtn" class="btn-secondary">📁 上传图片 / GIF / 视频</button>
                                 <button id="clearBgBtn" class="btn-danger">🗑️ 恢复默认</button>
                             </div>
+                            <div class="row-desc" id="bgMediaStatus" style="margin-top: 6px; min-height: 14px;">支持静态图、GIF 和 mp4 / webm 视频；动图与视频会铺满全屏自动循环（视频静音）</div>
                         </div>
 
                         <div class="row-card">
@@ -6723,6 +6946,7 @@ function createSettingsPanel() {
     const bgFileUpload = shadow.getElementById('bgFileUpload');
     const uploadBgBtn = shadow.getElementById('uploadBgBtn');
     const clearBgBtn = shadow.getElementById('clearBgBtn');
+    const bgMediaStatus = shadow.getElementById('bgMediaStatus');
     const maskToggle = shadow.getElementById('maskToggle');
     const glassSiteToggle = shadow.getElementById('glassSiteToggle');
     const postPopupToggle = shadow.getElementById('postPopupToggle');
@@ -6795,6 +7019,7 @@ function createSettingsPanel() {
         return [
             { key: 'pickcatBgUrl', els: [bgInput, saveBgBtn, uploadBgBtn] },
             { key: 'pickcatBgBase64', els: [bgInput, saveBgBtn, uploadBgBtn], quiet: true },
+            { key: 'pickcatBgMedia', els: [bgInput, saveBgBtn, uploadBgBtn, clearBgBtn], quiet: true },
             { key: 'pickcatLogo', els: [logoInput, saveLogoBtn, uploadLogoBtn] },
             { key: 'pickcatMaskEnabled', els: [maskToggle] },
             { key: 'pickcatHideCat', els: [hideCatToggle] },
@@ -6867,6 +7092,22 @@ function createSettingsPanel() {
             } else {
                 bgInput.value = '';
                 bgInput.disabled = false;
+            }
+            const bgMedia = bgMediaParse(res.pickcatBgMedia);
+            if (bgMedia) {
+                // 动态背景占着背景位：输入框显示它，别再显示静态图的值
+                bgInput.value = bgMedia.src === 'idb'
+                    ? ('已加载本地' + (bgMedia.kind === 'video' ? '视频' : 'GIF') + (bgMedia.name ? '：' + bgMedia.name : ''))
+                    : (bgMedia.url || '');
+                bgInput.disabled = bgMedia.src === 'idb';
+            }
+            if (bgMediaStatus) {
+                bgMediaStatus.textContent = !bgMedia
+                    ? '当前：静态图片 · 支持静态图、GIF 和 mp4 / webm 视频；动图与视频会铺满全屏自动循环（视频静音）'
+                    : '当前：' + (bgMedia.kind === 'video' ? '🎬 视频' : '🎞️ GIF') +
+                      (bgMedia.src === 'idb' ? '（本地文件，仅本机可用）' : '（直链）') +
+                      (bgMedia.size ? ' · ' + (bgMedia.size / 1048576).toFixed(1) + ' MB' : '') +
+                      ' · 全屏循环播放中';
             }
             const fillLogo = (input, stateEl, val) => {
                 if (!input) return;
@@ -7300,13 +7541,66 @@ function createSettingsPanel() {
         input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addReplace(); } });
     });
 
+    // ===== 背景：静态图 / GIF / 视频，统一从这个卡片走 =====
+    function saveBgMediaFile(file) {
+        if (!file) return;
+        const isVideo = /^video\//i.test(file.type) || /\.(mp4|webm|ogv|ogg|m4v|mov)$/i.test(file.name);
+        const isGif = /^image\/gif$/i.test(file.type) || /\.gif$/i.test(file.name);
+        if (!isVideo && !isGif) { alert('这个入口只收 GIF 或 mp4 / webm / ogg 视频'); return; }
+        const LIMIT = 120 * 1024 * 1024;
+        if (file.size > LIMIT) {
+            alert('文件有 ' + (file.size / 1048576).toFixed(0) + ' MB，太大了（上限 120 MB）。\n建议传到图床后填直链。');
+            return;
+        }
+        const kind = isVideo ? 'video' : 'gif';
+        if (bgMediaStatus) bgMediaStatus.textContent = '正在保存本地文件…';
+        bgMediaIdb('put', { blob: file, kind, name: file.name, size: file.size, savedAt: Date.now() })
+            .then(() => chrome.storage.local.set({
+                pickcatBgMedia: JSON.stringify({ kind, src: 'idb', name: file.name, size: file.size }),
+                pickcatBgUrl: '',
+                pickcatBgBase64: ''
+            }, () => {
+                loadAllConfigs();
+                showToast(kind === 'video' ? '视频背景已保存，正在循环播放' : 'GIF 背景已保存');
+            }))
+            .catch((err) => {
+                const msg = (err && err.message) || '浏览器存储不可用';
+                if (bgMediaStatus) bgMediaStatus.textContent = '保存失败：' + msg;
+                alert('保存失败：' + msg);
+            });
+    }
+
+    function saveBgMediaUrl(u, kind) {
+        bgMediaIdb('del').catch(() => { /* 换直链时丢掉旧的本地文件 */ });
+        chrome.storage.local.set({
+            pickcatBgMedia: JSON.stringify({ kind, src: 'url', url: u }),
+            pickcatBgUrl: '',
+            pickcatBgBase64: ''
+        }, () => {
+            loadAllConfigs();
+            showToast(kind === 'video' ? '视频背景已设置，正在循环播放' : 'GIF 背景已设置');
+        });
+    }
+
     saveBgBtn.addEventListener('click', () => {
-        if (bgInput.disabled) return alert('当前为本地图片，如需更换请先恢复默认');
-        chrome.storage.local.set({ pickcatBgUrl: normalizeImgInput(bgInput.value), pickcatBgBase64: '' }, () => loadAllConfigs());
+        if (bgInput.disabled) return alert('当前是本地文件，如需更换请先点「恢复默认」');
+        const raw = String(bgInput.value || '').trim();
+        if (!raw) return alert('先填一个图片 / GIF / 视频地址');
+        const u = normalizeImgInput(raw);
+        // 带 .gif / .mp4 / .webm 这类扩展名的走动态背景；剩下的一律当静态图（CSS 渐变也在这里）
+        const kind = mediaKindFromUrl(u);
+        if (kind) { saveBgMediaUrl(u, kind); return; }
+        bgMediaIdb('del').catch(() => { /* 没有旧文件就算了 */ });
+        chrome.storage.local.set({ pickcatBgUrl: u, pickcatBgBase64: '', pickcatBgMedia: '' }, () => loadAllConfigs());
     });
     uploadBgBtn.addEventListener('click', () => bgFileUpload.click());
     bgFileUpload.addEventListener('change', (e) => {
         const file = e.target.files[0]; if (!file) return;
+        e.target.value = '';
+        // GIF 压缩会被拍成静态首帧、视频更没法画到 canvas 上，这两种交给媒体层
+        const isVideo = /^video\//i.test(file.type) || /\.(mp4|webm|ogv|ogg|m4v|mov)$/i.test(file.name);
+        const isGif = /^image\/gif$/i.test(file.type) || /\.gif$/i.test(file.name);
+        if (isVideo || isGif) { saveBgMediaFile(file); return; }
         const reader = new FileReader();
         reader.onload = (ev) => {
             const img = new Image();
@@ -7317,14 +7611,17 @@ function createSettingsPanel() {
                 if (width > MAX_WIDTH) { height = Math.round((height * MAX_WIDTH) / width); width = MAX_WIDTH; }
                 canvas.width = width; canvas.height = height;
                 canvas.getContext('2d').drawImage(img, 0, 0, width, height);
-                chrome.storage.local.set({ pickcatBgBase64: canvas.toDataURL('image/jpeg', 0.85), pickcatBgUrl: '' }, () => loadAllConfigs());
+                bgMediaIdb('del').catch(() => { /* ignore */ });
+                chrome.storage.local.set({ pickcatBgBase64: canvas.toDataURL('image/jpeg', 0.85), pickcatBgUrl: '', pickcatBgMedia: '' }, () => loadAllConfigs());
             };
+            img.onerror = () => alert('这张图片读不出来，换一张试试');
             img.src = ev.target.result;
         };
         reader.readAsDataURL(file);
     });
     clearBgBtn.addEventListener('click', () => {
-        chrome.storage.local.set({ pickcatBgUrl: '', pickcatBgBase64: '' }, () => loadAllConfigs());
+        bgMediaIdb('del').catch(() => { /* ignore */ });
+        chrome.storage.local.set({ pickcatBgUrl: '', pickcatBgBase64: '', pickcatBgMedia: '' }, () => loadAllConfigs());
     });
 
     logoSplitToggle.addEventListener('change', (e) => {
@@ -7485,6 +7782,11 @@ function createSettingsPanel() {
             Object.keys(items || {}).forEach((k) => {
                 if (!/^pickcat/i.test(k)) return;
                 if (SETTINGS_PACK_SKIP.indexOf(k) >= 0) return;
+                // 本地 GIF / 视频存在 IndexedDB 里，换电脑带不过去，别把一条读不出来的配置导出去
+                if (k === 'pickcatBgMedia') {
+                    const m = bgMediaParse(items[k]);
+                    if (m && m.src === 'idb') return;
+                }
                 data[k] = items[k];
             });
             cb(data);
@@ -7620,7 +7922,7 @@ function createSettingsPanel() {
 // ==========================================
 function loadAllConfigs(callback) {
     chrome.storage.local.get([
-        'pickcatBgUrl', 'pickcatBgBase64', 'pickcatMaskEnabled', 'pickcatCursor', 'pickcatCustomCursor', 'pickcatLogo', 'pickcatLogoOn', 'pickcatLogoSplit', 'pickcatLogoLight', 'pickcatLogoDark', 'pickcatGlassSite', 'pickcatPostPopup', 'pickcatBellPreview',
+        'pickcatBgUrl', 'pickcatBgBase64', 'pickcatBgMedia', 'pickcatMaskEnabled', 'pickcatCursor', 'pickcatCustomCursor', 'pickcatLogo', 'pickcatLogoOn', 'pickcatLogoSplit', 'pickcatLogoLight', 'pickcatLogoDark', 'pickcatGlassSite', 'pickcatPostPopup', 'pickcatBellPreview',
         'pickcatHideCat', 'pickcatKitten4', 'pickcatShortcutSet', 'pickcatCategoryList', 'pickcatCreationGrid',
         'pickcatAiBadge', 'pickcatAiHide', 'pickcatAiThreshold', 'pickcatAiBlockedPosts', 'pickcatAiBlockedAuthors', 'pickcatAiImage', 'pickcatPacksInstalled',
         'pickcatWidgets', 'pickcatWidgetsV', 'pickcatMuyuCount', 'pickcatCountdown', CLAIMS_KEY
@@ -7642,6 +7944,7 @@ function loadAllConfigs(callback) {
 
         config.bgUrl = pick('pickcatBgUrl', res.pickcatBgUrl || '');
         config.bgBase64 = pick('pickcatBgBase64', res.pickcatBgBase64 || '');
+        config.bgMedia = bgMediaParse(pick('pickcatBgMedia', res.pickcatBgMedia || ''));
         config.maskEnabled = pick('pickcatMaskEnabled', res.pickcatMaskEnabled === true) === true;
         config.logo = pick('pickcatLogo', res.pickcatLogo || '');
         config.logoOn = pick('pickcatLogoOn', res.pickcatLogoOn !== false) === true;
@@ -7660,6 +7963,16 @@ function loadAllConfigs(callback) {
         applyBackground(config.bgUrl, config.bgBase64, config.maskEnabled);
         applyLogo();
         applyGlassSite(config.glassSite, config.bgUrl, config.bgBase64);
+        // 动态背景的本地文件在 IndexedDB 里，取到 Blob 才能造 objectURL，取完再铺一次
+        if (config.bgMedia) {
+            resolveBgMedia((miss) => {
+                if (miss === 'missing' || miss === 'error') {
+                    console.warn('[pickcat] 动态背景的本地文件读不出来（' + miss + '），已回退到静态背景');
+                }
+                applyBackground(config.bgUrl, config.bgBase64, config.maskEnabled);
+                applyGlassSite(config.glassSite, config.bgUrl, config.bgBase64);
+            });
+        }
         applyPostPopup(config.postPopup);
         applyBellPreview(config.bellPreview);
         renderWidgetDock();
@@ -7781,7 +8094,7 @@ try {
 
 chrome.storage.onChanged.addListener((changes) => {
     if (
-        changes.pickcatBgUrl || changes.pickcatBgBase64 || changes.pickcatMaskEnabled || changes.pickcatLogo || changes.pickcatLogoOn || changes.pickcatLogoSplit || changes.pickcatLogoLight || changes.pickcatLogoDark || changes.pickcatGlassSite || changes.pickcatPostPopup || changes.pickcatBellPreview ||
+        changes.pickcatBgUrl || changes.pickcatBgBase64 || changes.pickcatBgMedia || changes.pickcatMaskEnabled || changes.pickcatLogo || changes.pickcatLogoOn || changes.pickcatLogoSplit || changes.pickcatLogoLight || changes.pickcatLogoDark || changes.pickcatGlassSite || changes.pickcatPostPopup || changes.pickcatBellPreview ||
         changes.pickcatCursor || changes.pickcatCustomCursor ||
         changes.pickcatHideCat || changes.pickcatKitten4 || changes.pickcatShortcutSet || 
         changes.pickcatCategoryList || changes.pickcatCreationGrid || changes.pickcatWidgets
