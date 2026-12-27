@@ -6,7 +6,8 @@
   if (window.__k4pShim) return;
   window.__k4pShim = true;
 
-  var WORK_RE = /^(?:(?:https?:|chrome-extension:)?\/\/[^/]+)?\/new\/(?![^?#]*\.json)[^?#]*$/;
+  // 只认路径里最后一个 /new/<token>，不锚定开头（独立网页可能在子目录里）
+  var WORK_RE = /\/new\/(?![^?#]*\.json)[^?#]*$/;
 
   /* 沙盒页是 opaque origin，localStorage / sessionStorage 会直接抛 SecurityError，
      播放器只要碰一下就整个起不来，这里先垫一个内存版。 */
@@ -79,9 +80,16 @@
     try { return new URL(String(u), location.href).href; } catch (e) { return String(u || ''); }
   }
   // chrome-extension://<id>/xxx -> /xxx
+  // 独立发布的网页可能落在子目录（/works/<id>/），这里把作品目录前缀剥掉
   function pathOf(u) {
     var s = absUrl(u);
-    try { return new URL(s).pathname + (new URL(s).search || ''); } catch (e) { return ''; }
+    try {
+      var uo = new URL(s);
+      var p = uo.pathname;
+      var mm = /\/(?:new|api|api-creation|kitten|web|k4p|socketcv|socket)\//.exec(p);
+      if (mm && mm.index > 0) p = p.slice(mm.index);
+      return p + (uo.search || '');
+    } catch (e) { return ''; }
   }
 
   function jsonRes(obj, status) {
@@ -143,7 +151,9 @@
 
   function selfBase() {
     // 沙盒页的 location.origin 是 "null"，只能从 href 里截出 chrome-extension://<id>
+    // 独立网页里由生成页直接给一个站内基址，避免把真实域名写进产物
     try {
+      if (window.__K4P_SELF_BASE) return String(window.__K4P_SELF_BASE).replace(/\/+$/, '');
       var h = String(location.href).split('?')[0].split('#')[0];
       return h.replace(/\/[^/]*$/, '');
     } catch (e) { return ''; }
