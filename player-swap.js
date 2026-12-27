@@ -390,7 +390,7 @@
     return new Promise(function (resolve, reject) {
       function once() {
         attempt++;
-        fetch('https://pickcat.dao3.fun/api/v1/works/' + uuid, {
+        fetch(location.origin + '/api/v1/works/' + uuid, {
           headers: { accept: 'application/json' }, credentials: 'include', cache: 'no-store'
         }).then(function (res) {
           if (!res.ok) throw new Error('HTTP ' + res.status);

@@ -345,7 +345,7 @@
                                     id: 'sub-' + String(uid).slice(-8) + '-' + String(t.id),
                                     title: '🔔 ' + (e.name || '你订阅的用户') + ' 发了新帖',
                                     body: String(t.title || '（无标题）').slice(0, 160),
-                                    url: 'https://pickcat.dao3.fun/forum/post/' + t.id,
+                                    url: location.origin + '/forum/post/' + t.id,
                                     at: t.createdAt || 0
                                 });
                             });

@@ -111,23 +111,184 @@ async function handleNet(req) {
    ========================================================================== */
 const PUSH_SEEN_KEY = 'pickcatPushSeen';
 const PUSH_ALARM = 'pickcat-push-poll';
-const PUSH_TARGET = 'https://pickcat.dao3.fun/notifications';
+// 站点已迁到 shequ.pickcat.com，旧域仍可访问，两个都认
+const PICKCAT_ORIGINS = ['https://shequ.pickcat.com', 'https://pickcat.dao3.fun'];
+const PICKCAT_MATCHES = ['https://shequ.pickcat.com/*', 'https://pickcat.dao3.fun/*'];
+const PUSH_TARGET = 'https://shequ.pickcat.com/notifications';
 
 try {
     chrome.alarms.create(PUSH_ALARM, { periodInMinutes: 0.5 });
 } catch (e) { /* 老版本 Chrome 或权限缺失时忽略 */ }
 
+/* 隐藏标签页的 setInterval 会被浏览器降频到 1 分钟，所以每 30 秒主动催一次。
+   两个域名的标签页都要催 —— 之前只查旧域，站点迁到 shequ.pickcat.com 后
+   新站标签页永远收不到催促，后台就只剩被降频的定时器，看起来像「完全不弹」。 */
+function nudgeAllTabs() {
+    let tabsApi;
+    try {
+        if (!chrome.tabs || !chrome.tabs.query) return;
+        tabsApi = chrome.tabs;
+    } catch (e) { return; }
+    const poke = (tabs) => {
+        (tabs || []).forEach((tab) => {
+            if (!tab || !tab.id) return;
+            const u = String(tab.url || '');
+            if (u && !PICKCAT_ORIGINS.some((o) => u.indexOf(o + '/') === 0)) return;
+            try {
+                tabsApi.sendMessage(tab.id, { type: 'pickcat-poll-now' }, () => {
+                    // 该 tab 没有 content script 时会报 lastError，读掉即可
+                    void chrome.runtime.lastError;
+                });
+            } catch (e) { /* ignore */ }
+        });
+    };
+    try {
+        tabsApi.query({ url: PICKCAT_MATCHES }, (tabs) => {
+            if (chrome.runtime.lastError) { void chrome.runtime.lastError; }
+            poke(tabs);
+        });
+    } catch (e) { /* ignore */ }
+}
+
 try {
     chrome.alarms.onAlarm.addListener((alarm) => {
         if (!alarm || alarm.name !== PUSH_ALARM) return;
-        // 隐藏标签页的 setInterval 会被降频到 1 分钟，这里主动催一次
-        chrome.tabs.query({ url: 'https://pickcat.dao3.fun/*' }, (tabs) => {
-            (tabs || []).forEach((tab) => {
-                if (!tab.id) return;
-                chrome.tabs.sendMessage(tab.id, { type: 'pickcat-poll-now' }).catch(() => {});
-            });
-        });
+        nudgeAllTabs();
+        swPoll();
     });
+} catch (e) { /* ignore */ }
+
+/* --------------------------------------------------------------------------
+   SW 侧保底轮询：标签页被浏览器彻底冻结（省电模式 / 长时间后台）时，
+   页面里的 push.js 一行都不会跑，只能由这里自己去拉一次通知。
+   跨站 fetch 能否带登录 Cookie 取决于站点 Cookie 的 SameSite，
+   拿不到就静默跳过（401 时记一次日志后停用），完全不影响页面侧那套。
+   -------------------------------------------------------------------------- */
+const SW_STATE_KEY = 'pickcatSwPollState';
+const SW_TYPE_TEXT = {
+    REPLY_CREATED: '回复了你',
+    WORK_COMMENT_CREATED: '评论了你的作品',
+    WORK_COMMENT_REPLY_CREATED: '回复了你的评论',
+    USER_MENTIONED: '在帖子里 @了你',
+    WORK_COMMENT_MENTIONED: '在评论中 @了你',
+    POST_LIKED: '赞了你的帖子',
+    WORK_LIKED: '赞了你的作品',
+    WORK_COMMENT_LIKED: '赞了你的评论',
+    USER_FOLLOWED: '关注了你',
+    FOLLOWED_AUTHOR_TOPIC_PUBLISHED: '发布了新帖子',
+    FOLLOWED_AUTHOR_WORK_PUBLISHED: '发布了新作品',
+    TOPIC_EVENT: '你参与的帖子有新动态',
+    LEVEL_CERTIFICATION: '等级认证有新进展',
+    MANAGEMENT_ACTION: '社区管理通知',
+    TAKEDOWN_APPEAL_DECIDED: '下架申诉有结果了',
+    WORK_FORK_WARNING: '对你的作品提了 fork 警告',
+    WORK_FORK_WARNING_CLEARED: 'fork 警告已解除',
+    WORK_FORK_APPEAL_DECIDED: 'fork 申诉有结果了',
+    QUESTION_DUPLICATE_REQUEST_DECIDED: '问答重复申请有结果了'
+};
+let swState = null;             // { armed: bool, seen: string[], deadAt: number }
+
+async function loadSwState() {
+    if (swState) return swState;
+    swState = { armed: false, seen: [], deadAt: 0 };
+    try {
+        const r = await chrome.storage.local.get([SW_STATE_KEY]);
+        const v = r && r[SW_STATE_KEY];
+        if (v && typeof v === 'object') {
+            swState = {
+                armed: !!v.armed,
+                seen: Array.isArray(v.seen) ? v.seen.map(String) : [],
+                deadAt: Number(v.deadAt) || 0
+            };
+        }
+    } catch (e) { /* ignore */ }
+    return swState;
+}
+
+async function saveSwState() {
+    try {
+        await chrome.storage.local.set({
+            [SW_STATE_KEY]: { armed: !!swState.armed, seen: (swState.seen || []).slice(-200), deadAt: Number(swState.deadAt) || 0 }
+        });
+    } catch (e) { /* ignore */ }
+}
+
+function swItemText(it) {
+    const type = String((it && it.type) || '').toUpperCase();
+    const d = (it && it.details && typeof it.details === 'object') ? it.details : {};
+    const actor = (d.actor && (d.actor.username || d.actor.nickname || d.actor.name)) || '';
+    let head = actor ? actor + ' ' : '';
+    if (/_LIKED$/.test(type)) {
+        const n = Number(d.likeCount || it.likeCount || 0);
+        if (n > 1) head += '等 ' + n + ' 人';
+        const kind = d.workComment || d.comment ? '评论' : (d.work ? '作品' : '帖子');
+        return { title: 'PICKCAT · ' + head + '赞了你的' + kind };
+    }
+    return { title: 'PICKCAT · ' + head + (SW_TYPE_TEXT[type] || '给你发来一条新消息') };
+}
+
+function swItemUrl(it, origin) {
+    const d = (it && it.details && typeof it.details === 'object') ? it.details : {};
+    if (d.work && d.work.id) {
+        const cn = d.comment && (d.comment.commentNumber || d.comment.number);
+        return origin + '/works/' + d.work.id + (cn ? '#post-' + cn : '');
+    }
+    if (d.topic && d.topic.id) {
+        const pn = d.post && d.post.postNumber;
+        return origin + '/forum/post/' + d.topic.id + (pn && pn > 1 ? '#post-' + pn : '');
+    }
+    return origin + '/notifications';
+}
+
+async function swPoll() {
+    const st = await loadSwState();
+    if (st.deadAt && Date.now() - st.deadAt < 6 * 3600 * 1000) return { ok: true, skipped: 'dead' };
+    for (const origin of PICKCAT_ORIGINS) {
+        let j;
+        try {
+            const r = await fetch(origin + '/api/v1/notifications?limit=8', {
+                credentials: 'include', cache: 'no-store', signal: AbortSignal.timeout(12000)
+            });
+            if (r.status === 401 || r.status === 403) {
+                // 跨站拿不到 Cookie，这条路走不通，记一次就停用，不要每 30 秒白请求
+                st.deadAt = Date.now();
+                await saveSwState();
+                return { ok: true, skipped: 'no-cookie' };
+            }
+            if (!r.ok) continue;
+            j = await r.json();
+        } catch (e) { continue; }
+        const items = (j && (j.items || j.notifications || j.data)) || [];
+        if (!items.length) continue;
+        const seenSet = new Set(st.seen);
+        const fresh = [];
+        items.forEach((it) => {
+            const k = String(it && it.id || '');
+            if (!k) return;
+            if (!st.armed) { seenSet.add(k); return; }
+            if (seenSet.has(k)) return;
+            seenSet.add(k);
+            if (it.readAt) return;
+            fresh.push(it);
+        });
+        st.seen = Array.from(seenSet).slice(-200);
+        if (!st.armed) { st.armed = true; await saveSwState(); return { ok: true, baseline: st.seen.length }; }
+        await saveSwState();
+        if (!fresh.length) return { ok: true, fresh: 0 };
+        const payload = fresh.slice(0, 4).map((it) => {
+            const t = swItemText(it);
+            const d = (it.details && typeof it.details === 'object') ? it.details : {};
+            const body = (d.excerpt || d.content || (d.topic && d.topic.title) || (d.post && d.post.title) || '').toString().slice(0, 180);
+            return { id: String(it.id || ''), title: t.title, body: body || '点击查看详情', url: swItemUrl(it, origin), site: origin.replace(/^https:\/\//, '') };
+        });
+        return await showPushItems(payload);
+    }
+    return { ok: true, fresh: 0 };
+}
+
+try {
+    chrome.runtime.onStartup.addListener(() => { nudgeAllTabs(); swPoll(); });
+    chrome.runtime.onInstalled.addListener(() => { nudgeAllTabs(); swPoll(); });
 } catch (e) { /* ignore */ }
 
 function pushIcon() {
@@ -151,7 +312,7 @@ async function loadPushLinks() {
 function safePickcatUrl(u) {
     try {
         const s = String(u || '');
-        if (!/^https:\/\/pickcat\.dao3\.fun\//.test(s)) return PUSH_TARGET;
+        if (!/^https:\/\/(shequ\.pickcat\.com|pickcat\.dao3\.fun)\//.test(s)) return PUSH_TARGET;
         return s;
     } catch (e) { return PUSH_TARGET; }
 }
@@ -205,7 +366,7 @@ async function showPushItems(items) {
                 iconUrl: pushIcon(),
                 title: String(it.title || 'PICKCAT 新消息').slice(0, 80),
                 message: String(it.body || '点击查看详情').slice(0, 200),
-                contextMessage: 'PICKCAT · pickcat.dao3.fun',
+                contextMessage: 'PICKCAT · ' + String(it.site || 'shequ.pickcat.com').slice(0, 40),
                 priority: 2
             });
             pushLinks['pickcat-' + key] = {
@@ -230,23 +391,38 @@ try {
         const target = safePickcatUrl(isObj ? entry.url : entry);
         const action = isObj ? String(entry.action || '') : '';
         const month = isObj ? String(entry.month || '') : '';
-        chrome.tabs.query({ url: 'https://pickcat.dao3.fun/*' }, (tabs) => {
-            const t = (tabs || [])[0];
+        chrome.tabs.query({ url: PICKCAT_MATCHES }, (tabs) => {
+            const list = tabs || [];
+            const want = String(target || '');
+            // 优先复用「同站点」的那个标签页，避免在旧域里打开新域链接
+            const t = list.find((x) => want.indexOf(String(x.url || '').split('/').slice(0, 3).join('/')) === 0) || list[0];
+            const dynOrigin = (() => {
+                try { return new URL(String(t && t.url || '')).origin; } catch (e) { return PICKCAT_ORIGINS[0]; }
+            })();
             if (t && t.id) {
                 if (action === 'summary') {
                     // 月度总结已经存在页面里的设置面板里，只聚焦标签页并通知打开，不要重新导航丢当前页面
                     chrome.tabs.update(t.id, { active: true }).catch(() => {});
                     try { chrome.windows.update(t.windowId, { focused: true }); } catch (e) { /* ignore */ }
-                    chrome.tabs.sendMessage(t.id, { type: 'pickcat-open-summary', month: month }).catch(() => {
-                        // 页面里没有 content script（比如扩展刚重载）时退回用深链打开
-                        chrome.tabs.update(t.id, { url: 'https://pickcat.dao3.fun/#pickcat-summary-' + month }).catch(() => {});
-                    });
+                    try {
+                        chrome.tabs.sendMessage(t.id, { type: 'pickcat-open-summary', month: month }, () => {
+                            const err = chrome.runtime.lastError;
+                            if (err) {
+                                // 页面里还没有 content script（扩展刚重载）时退回用深链打开
+                                if (/Receiving end does not exist/i.test(String(err.message || ''))) {
+                                    chrome.tabs.update(t.id, { url: dynOrigin + '/#pickcat-summary-' + month }).catch(() => {});
+                                }
+                            }
+                        });
+                    } catch (e) { /* ignore */ }
                 } else {
                     chrome.tabs.update(t.id, { active: true, url: target }).catch(() => {});
                     try { chrome.windows.update(t.windowId, { focused: true }); } catch (e) { /* ignore */ }
                 }
             } else {
-                chrome.tabs.create({ url: action === 'summary' && month ? 'https://pickcat.dao3.fun/#pickcat-summary-' + month : target }).catch(() => {});
+                chrome.tabs.create({
+                    url: (action === 'summary' && month) ? (PICKCAT_ORIGINS[0] + '/#pickcat-summary-' + month) : target
+                }).catch(() => {});
             }
             try { chrome.notifications.clear(nid); } catch (e) { /* ignore */ }
         });

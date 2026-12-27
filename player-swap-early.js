@@ -19,7 +19,7 @@
   function grab(uuid) {
     if (!uuid) return Promise.resolve(null);
     try {
-      return fetch('https://pickcat.dao3.fun/api/v1/works/' + uuid, {
+      return fetch(location.origin + '/api/v1/works/' + uuid, {
         headers: { accept: 'application/json' }, credentials: 'include', cache: 'no-store'
       }).then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);

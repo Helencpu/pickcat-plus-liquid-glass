@@ -42,19 +42,24 @@
     }
 
     var TYPE_TEXT = {
+        REPLY_CREATED: '回复了你',
         WORK_COMMENT_CREATED: '评论了你的作品',
         WORK_COMMENT_REPLY_CREATED: '回复了你的评论',
-        WORK_COMMENT_MENTIONED: '在评论中 @了你',
         USER_MENTIONED: '在帖子里 @了你',
-        USER_FOLLOWED: '关注了你',
+        WORK_COMMENT_MENTIONED: '在评论中 @了你',
+        POST_LIKED: '赞了你的帖子',
         WORK_LIKED: '赞了你的作品',
         WORK_COMMENT_LIKED: '赞了你的评论',
-        POST_LIKED: '赞了你的帖子',
-        REPLY_CREATED: '回复了你',
+        USER_FOLLOWED: '关注了你',
+        FOLLOWED_AUTHOR_TOPIC_PUBLISHED: '发布了新帖子',
+        FOLLOWED_AUTHOR_WORK_PUBLISHED: '发布了新作品',
         TOPIC_EVENT: '你参与的帖子有新动态',
         LEVEL_CERTIFICATION: '等级认证有新进展',
         MANAGEMENT_ACTION: '社区管理通知',
         TAKEDOWN_APPEAL_DECIDED: '下架申诉有结果了',
+        WORK_FORK_WARNING: '对你的作品提了 fork 警告',
+        WORK_FORK_WARNING_CLEARED: 'fork 警告已解除',
+        WORK_FORK_APPEAL_DECIDED: 'fork 申诉有结果了',
         QUESTION_DUPLICATE_REQUEST_DECIDED: '问答重复申请有结果了'
     };
 
@@ -125,10 +130,15 @@
 
     // 站点自己的深链规则（ns()）：/works/{id}#post-{commentNumber}、/forum/post/{topicId}#post-{postNumber}
     function urlOf(it) {
-        var base = 'https://pickcat.dao3.fun';
+        // 站点已迁到 shequ.pickcat.com，深链必须跟着当前域名走，不能写死旧域
+        var base = location.origin;
         var d = detailsOf(it);
         var rel = it.contentHref || it.href || (typeof it.url === 'string' ? it.url : '');
-        if (rel) return rel.charAt(0) === '/' ? base + rel : rel;
+        if (rel) {
+            if (rel.charAt(0) === '/') return base + rel;
+            // 旧域名写死的绝对地址也拉回当前站点
+            return String(rel).replace(/^https?:\/\/pickcat\.dao3\.fun/i, base);
+        }
         if (d.work && d.work.id) {
             var cn = d.comment && (d.comment.commentNumber || d.comment.number);
             return base + '/works/' + d.work.id + (cn ? '#post-' + cn : '');
@@ -211,6 +221,7 @@
                     title: titleOf(it),
                     body: bodyOf(it),
                     url: urlOf(it),
+                    site: location.host,
                     at: it.createdAt || 0
                 };
             });

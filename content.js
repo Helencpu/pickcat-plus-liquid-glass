@@ -16,6 +16,8 @@ let config = {
     cursorStyle: 'default',
     customCursor: '',
     widgets: [],
+    glassSite: false,
+    glassStyle: 'frosted',
 };
 
 function safeGetURL(path) {
@@ -652,25 +654,178 @@ function applyLogo() {
     logoStyleNode();
 }
 
-// 全站磨砂玻璃：整站背景光感 + 卡片/头部玻璃化 + 入场与悬停动效
-// 有自定义背景图时，改用透明层 + backdrop-filter 把用户背景磨砂，不遮挡原图
-function applyGlassSite(enabled, bgUrl, bgBase64) {
+// 全站磨砂玻璃 / 通透玻璃：整站背景光感 + 卡片玻璃化（圆角 / 悬停升起 / 光标随手光晕）
+// 评论区改成整块玻璃罩住，单条评论不再各自一块玻璃
+const GLASS_CARD_ATTR = 'data-pc-card';
+const GLASS_ZONE_ATTR = 'data-pc-comments';
+let glassZoneTimer = 0;
+let glassGlowCard = null;
+let glassGlowRaf = 0;
+let glowTimer = 0;
+
+// 给「主内容卡片」打标记，给「整个评论区」打标记；评论内的 article 不参与玻璃
+function markGlassZones() {
+    const path = String(location.pathname || '');
+    document.documentElement.setAttribute('data-pc-page',
+        path.startsWith('/profile') ? 'profile'
+        : path.startsWith('/notifications') ? 'notice'
+        : path.startsWith('/creator') ? 'creator'
+        : path.startsWith('/forum/editor') ? 'editor'
+        : path.startsWith('/forum/post') ? 'post'
+        : 'other');
+    document.querySelectorAll('section.mt-12').forEach((sec) => {
+        if (sec.getAttribute(GLASS_ZONE_ATTR) === '1') return;
+        const head = sec.firstElementChild;
+        const headText = head ? String(head.textContent || '').slice(0, 40) : '';
+        if (sec.querySelector('article') && (/评论|回复|comment/i.test(headText) || sec.querySelector('div[class*="reply-composer"]'))) sec.setAttribute(GLASS_ZONE_ATTR, '1');
+    });
+    // 创作者中心（帖子管理 / 作品管理 / 合集管理 / 创作百科）：侧栏、工具条、列表项全是
+    // bg-default 的圆角块，没有 article，所以要按它们自己的结构单独认一遍
+    if (path.startsWith('/creator')) {
+        document.querySelectorAll('main [data-slot="root"], main [class*="ui-card"], main li[class*="bg-default"][class*="rounded"], main div[class*="bg-default"][class*="rounded-lg"]').forEach((el) => {
+            if (el.closest('[' + GLASS_ZONE_ATTR + ']')) return;
+            // 只认最外层：列表项里还会套一层同样带 bg-default 的 div，套两层玻璃会发白
+            if (el.parentElement && el.parentElement.closest('[' + GLASS_CARD_ATTR + ']')) return;
+            if (!el.offsetHeight) return;
+            if (!el.hasAttribute(GLASS_CARD_ATTR)) el.setAttribute(GLASS_CARD_ATTR, '1');
+        });
+    }
+    // 消息通知页：右侧每条消息卡片玻璃化
+    if (path.startsWith('/notifications')) {
+        document.querySelectorAll('main div[class*="gap-3"] > section').forEach((s) => {
+            if ((s.className || '').toString().indexOf('bg-default') >= 0 && !s.hasAttribute(GLASS_CARD_ATTR)) s.setAttribute(GLASS_CARD_ATTR, '1');
+        });
+    }
+    document.querySelectorAll('article').forEach((a) => {
+        if (a.closest('[' + GLASS_ZONE_ATTR + ']')) {
+            if (a.hasAttribute(GLASS_CARD_ATTR)) a.removeAttribute(GLASS_CARD_ATTR);
+        } else if (!a.hasAttribute(GLASS_CARD_ATTR)) {
+            a.setAttribute(GLASS_CARD_ATTR, '1');
+        }
+    });
+    // 作品卡（封面图铺满）：也给玻璃与随手光团，光团走一层很淡的覆盖光斑，
+    // 否则 background-image 会被封面图整个盖掉，看不到任何高光
+    document.querySelectorAll('main a[href*="/works/"]').forEach((a) => {
+        if (!a.offsetHeight || !a.querySelector('img')) return;
+        if (!a.hasAttribute(GLASS_CARD_ATTR)) a.setAttribute(GLASS_CARD_ATTR, '1');
+        if (!a.hasAttribute('data-pc-work')) a.setAttribute('data-pc-work', '1');
+    });
+}
+
+function startGlassZones() {
+    markGlassZones();
+    if (glassZoneTimer) return;
+    glassZoneTimer = setInterval(() => {
+        if (document.visibilityState === 'hidden') return;
+        markGlassZones();
+    }, 1500);
+}
+
+function bindGlassGlow() {
+    if (window.__pickcatGlassGlow) return;
+    window.__pickcatGlassGlow = true;
+    let curX = 50;
+    let curY = 50;
+    let tgtX = 50;
+    let tgtY = 50;
+    let phase = 0;
+    let idleMs = 0;          // 指针静止多久了：只有停下才让光团自己游走
+    let lastPX = -1;
+    let lastPY = -1;
+    const stopGlow = () => {
+        if (glowTimer) { clearTimeout(glowTimer); glowTimer = 0; }
+    };
+    // 指针位置 → 卡片内百分比。中间区域 1:1 跟随（触碰感），只在最外侧 4% 内收，避免高光顶到描边
+    const mapPos = (card, cx, cy) => {
+        const r = card.getBoundingClientRect();
+        const w = r.width || 1;
+        const h = r.height || 1;
+        let px = (cx - r.left) / w;
+        let py = (cy - r.top) / h;
+        px = Math.max(0.04, Math.min(0.96, px));
+        py = Math.max(0.04, Math.min(0.96, py));
+        return [px * 100, py * 100];
+    };
+    const glowTick = () => {
+        glowTimer = 0;
+        const card = glassGlowCard;
+        if (!card || !card.isConnected) { stopGlow(); return; }
+        const idle = idleMs >= 200;
+        if (idle) phase += 0.05;
+        const driftX = idle ? Math.sin(phase) * 1.2 : 0;
+        const driftY = idle ? Math.cos(phase * 0.8) * 1.0 : 0;
+        const ease = idle ? 0.16 : 0.34;      // 移动时跟得紧，静止后变柔，才敢自己漂
+        curX += (tgtX - curX) * ease;
+        curY += (tgtY - curY) * ease;
+        card.style.setProperty('--pcg-mx', (curX + driftX).toFixed(2) + '%');
+        card.style.setProperty('--pcg-my', (curY + driftY).toFixed(2) + '%');
+        idleMs += 16;
+        glowTimer = setTimeout(glowTick, 16);
+    };
+    const glowMove = (e) => {
+        const x = e.clientX;
+        const y = e.clientY;
+        if (typeof x !== 'number' || (x === lastPX && y === lastPY)) return;
+        lastPX = x;
+        lastPY = y;
+        const card = e.target && e.target.closest ? e.target.closest('[' + GLASS_CARD_ATTR + ']') : null;
+        if (card !== glassGlowCard) {
+            // 换卡时直接把光团落到指针所在位置：以前是重置到 50% 再往回追，看起来就是
+            // 「指针贴边时猛飘到别处又闪回来」，现在从第一帧就贴在指针下
+            if (card) {
+                const p = mapPos(card, x, y);
+                curX = p[0];
+                curY = p[1];
+                tgtX = p[0];
+                tgtY = p[1];
+                idleMs = 0;
+                phase = 0;
+                card.style.setProperty('--pcg-mx', curX.toFixed(2) + '%');
+                card.style.setProperty('--pcg-my', curY.toFixed(2) + '%');
+            }
+            glassGlowCard = card;
+            // 离开卡片不擦位置：亮度由 :hover 的 --pcg-glow-a 淡出，位置留着，回来时不会闪
+        }
+        if (!card) { stopGlow(); return; }
+        const p = mapPos(card, x, y);
+        tgtX = p[0];
+        tgtY = p[1];
+        idleMs = 0;
+        if (!glowTimer) glowTimer = setTimeout(glowTick, 16);
+    };
+    document.addEventListener('pointermove', glowMove, { passive: true });
+    document.addEventListener('mousemove', glowMove, { passive: true });
+}
+
+function applyGlassSite(enabled, bgUrl, bgBase64, glassStyle) {
     const STYLE_ID = 'pickcat-glass-site-style';
     let style = document.getElementById(STYLE_ID);
     if (!enabled) {
         if (style) style.remove();
+        document.documentElement.removeAttribute('data-pc-glass');
+        document.querySelectorAll('[' + GLASS_CARD_ATTR + ']').forEach((el) => el.removeAttribute(GLASS_CARD_ATTR));
+        document.querySelectorAll('[' + GLASS_ZONE_ATTR + ']').forEach((el) => el.removeAttribute(GLASS_ZONE_ATTR));
+        if (glassZoneTimer) { clearInterval(glassZoneTimer); glassZoneTimer = 0; }
         return;
     }
+    const mode = glassStyle === 'clear' ? 'clear' : 'frosted';
+    document.documentElement.setAttribute('data-pc-glass', mode);
+    // 历史上可能残留多份同 id 的样式（旧版本 append 到过 body），只留一份，
+    // 否则后面的旧表会盖住新表：切磨砂 / 通透看着没反应，刷新才对
+    const dupes = document.querySelectorAll('#' + STYLE_ID);
+    if (dupes.length > 1) {
+        for (let i = 1; i < dupes.length; i++) dupes[i].remove();
+    }
+    style = document.getElementById(STYLE_ID);
+
     const hasBg = !!bgMediaPlayUrl || !!(bgBase64 && String(bgBase64).trim().length >= 5) || !!(bgUrl && String(bgUrl).trim().length >= 5);
     const isDark = isDarkMode();
 
     if (!style) {
         style = document.createElement('style');
         style.id = STYLE_ID;
-        document.head.appendChild(style);
-    } else if (style.parentNode === document.head) {
-        document.head.appendChild(style);
     }
+    if (style.parentNode !== document.head) document.head.appendChild(style);
 
     const blobsLight = `
  radial-gradient(70% 50% at 10% 6%, rgba(96,145,255,.32), transparent 62%),
@@ -685,75 +840,416 @@ function applyGlassSite(enabled, bgUrl, bgBase64) {
  radial-gradient(50% 45% at 82% 70%, rgba(120,90,220,.36), transparent 64%),
  linear-gradient(180deg,#0d1220,#090d16)`;
 
-    // 有自定义背景图时，改用透明磨砂层（backdrop-filter 磨砂原图），不铺渐变以免盖住
-    const bgLayerLight = hasBg
-        ? `background:rgba(255,255,255,.14);-webkit-backdrop-filter:blur(26px) saturate(160%);backdrop-filter:blur(26px) saturate(160%);`
-        : `background:${blobsLight};`;
-    const bgLayerDark = hasBg
-        ? `background:rgba(10,14,24,.18);-webkit-backdrop-filter:blur(26px) saturate(150%);backdrop-filter:blur(26px) saturate(150%);`
-        : `background:${blobsDark};`;
+    // 背景层只做一层极淡的提亮 / 压暗，不再自带模糊：
+    // 「背景高斯模糊」是独立开关（applyBgBlur），开不开玻璃都能单独用
+    const bgLayer = hasBg
+        ? (isDark
+            ? 'background:rgba(10,14,24,.14);'
+            : 'background:rgba(255,255,255,.10);')
+        : 'background:' + (isDark ? blobsDark : blobsLight) + ';';
 
-    const light = `
-html::before{content:'';position:fixed;inset:0;z-index:-1;pointer-events:none;${bgLayerLight}}
-body,.bg-muted,main{background-color:transparent!important;}
-article[class*="min-w-0"]:not([class*="rounded-lg"]){margin-left:8px!important;margin-right:-12px!important;padding-right:16px!important;}
-article{background-color:rgba(255,255,255,.38)!important;-webkit-backdrop-filter:blur(18px) saturate(170%);backdrop-filter:blur(18px) saturate(170%);border:1px solid rgba(255,255,255,.65)!important;box-shadow:0 10px 30px rgba(30,45,80,.09), inset 0 1px 0 rgba(255,255,255,.8)!important;transition:transform .5s cubic-bezier(.32,.72,0,1),box-shadow .5s cubic-bezier(.32,.72,0,1);will-change:transform;}
-article:hover{transform:translateY(-5px) scale(1.006);box-shadow:0 22px 52px rgba(30,45,80,.16), inset 0 1px 0 rgba(255,255,255,.92)!important;}
-header[class*="h-16"][class*="sticky"][class*="top-0"]{background-color:rgba(255,255,255,.55)!important;-webkit-backdrop-filter:blur(22px) saturate(175%);backdrop-filter:blur(22px) saturate(175%);border-bottom:1px solid rgba(255,255,255,.55)!important;}
-aside div[class*="desktop:sticky"]>div[class*="bg-default"][class*="rounded-lg"]{background-color:rgba(255,255,255,.40)!important;-webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%);border:1px solid rgba(255,255,255,.68)!important;border-radius:12px!important;box-shadow:0 10px 30px rgba(30,45,80,.08),inset 0 1px 0 rgba(255,255,255,.85)!important;}
-aside div[class*="desktop:sticky"]>div[class*="bg-default"] nav button:hover{background-color:rgba(255,255,255,.24)!important;}
-header form[class*="w-67.5"]{background:rgba(255,255,255,.26)!important;-webkit-backdrop-filter:blur(22px) saturate(200%);backdrop-filter:blur(22px) saturate(200%);border:1px solid rgba(255,255,255,.68)!important;border-radius:12px!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.85),0 6px 18px rgba(30,45,80,.09)!important;transition:background-color .3s,box-shadow .3s!important;}
-header form[class*="w-67.5"]:focus-within{background:rgba(255,255,255,.38)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 10px 26px rgba(30,45,80,.14)!important;}
-header form[class*="w-67.5"] input{background:transparent!important;}
-header button[aria-label="创作"]{background-color:rgba(250,50,45,.52)!important;background-image:linear-gradient(180deg,rgba(255,255,255,.34),rgba(255,255,255,0) 62%)!important;-webkit-backdrop-filter:blur(18px) saturate(190%);backdrop-filter:blur(18px) saturate(190%);border:1px solid rgba(255,255,255,.7)!important;box-shadow:0 10px 26px rgba(220,50,70,.28),inset 0 1px 0 rgba(255,255,255,.7)!important;border-radius:10px!important;transition:background-color .3s,transform .35s cubic-bezier(.32,.72,0,1),box-shadow .35s!important;}
-header button[aria-label="创作"]:hover{background-color:rgba(250,50,45,.64)!important;transform:translateY(-1px);}
-[data-slot="content"]{background:rgba(255,255,255,.30)!important;-webkit-backdrop-filter:blur(36px) saturate(200%)!important;backdrop-filter:blur(36px) saturate(200%)!important;border:1px solid rgba(255,255,255,.75)!important;border-radius:18px!important;box-shadow:0 26px 70px rgba(25,40,75,.22),inset 0 1px 0 rgba(255,255,255,.95)!important;}
-[data-slot="content"] a[class*="bg-default"]{background:rgba(255,255,255,.22)!important;-webkit-backdrop-filter:blur(18px) saturate(185%);backdrop-filter:blur(18px) saturate(185%);border:1px solid rgba(255,255,255,.55)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.7),0 6px 16px rgba(30,45,80,.06)!important;transition:background-color .3s,transform .35s cubic-bezier(.32,.72,0,1)!important;}
-[data-slot="content"] a[class*="bg-default"]:hover{background:rgba(255,255,255,.36)!important;transform:translateY(-1px);}
-a[class*="aspect-square"]{background-color:rgba(255,255,255,.36)!important;-webkit-backdrop-filter:blur(16px) saturate(175%);backdrop-filter:blur(16px) saturate(175%);border:1px solid rgba(255,255,255,.6)!important;box-shadow:0 8px 22px rgba(30,45,80,.07), inset 0 1px 0 rgba(255,255,255,.78)!important;transition:transform .4s cubic-bezier(.32,.72,0,1),box-shadow .4s,background-color .3s!important;}
-a[class*="aspect-square"]:hover{transform:translateY(-3px);background-color:rgba(255,255,255,.48)!important;box-shadow:0 14px 32px rgba(30,45,80,.13), inset 0 1px 0 rgba(255,255,255,.88)!important;}
-a[class*="overflow-hidden"][class*="min-h-12"]{background-color:rgba(255,255,255,.32)!important;-webkit-backdrop-filter:blur(14px) saturate(165%);backdrop-filter:blur(14px) saturate(165%);border:1px solid rgba(255,255,255,.55)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.78)!important;transition:background-color .3s,transform .3s!important;}
-a[class*="overflow-hidden"][class*="min-h-12"]:hover{background-color:rgba(255,255,255,.46)!important;transform:translateY(-1px);}
-a[class*="posting-entry"]{background-color:rgba(250,50,45,.62)!important;background-image:linear-gradient(180deg,rgba(255,255,255,.30),rgba(255,255,255,0) 62%)!important;-webkit-backdrop-filter:blur(16px) saturate(180%);backdrop-filter:blur(16px) saturate(180%);border:1px solid rgba(255,255,255,.6)!important;box-shadow:0 10px 26px rgba(220,50,70,.24), inset 0 1px 0 rgba(255,255,255,.62)!important;transition:transform .35s cubic-bezier(.32,.72,0,1),box-shadow .35s,background-color .3s!important;}
-a[class*="posting-entry"]:hover{transform:translateY(-1px);background-color:rgba(250,50,45,.74)!important;}
-article *{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;}
-@keyframes pickcat-glass-rise{from{opacity:0;transform:translateY(14px);filter:blur(10px)}to{opacity:1;transform:none;filter:none}}
-article{animation:pickcat-glass-rise .65s cubic-bezier(.32,.72,0,1) both}
-@media (prefers-reduced-motion:reduce){article,a[class*="aspect-square"]{animation:none!important;transition:none!important}}
+    const frostedVars = isDark ? `
+--pcg-card-bg:rgba(28,36,54,.40);--pcg-fill:linear-gradient(rgba(28,36,54,.40),rgba(28,36,54,.40));--pcg-card-bd:rgba(255,255,255,.14);--pcg-card-blur:blur(18px) saturate(150%);
+--pcg-card-sh:0 10px 30px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.10);
+--pcg-card-sh-hot:0 24px 54px rgba(0,0,0,.50),inset 0 1px 0 rgba(255,255,255,.18);
+--pcg-glow:rgba(0,0,0,.38);--pcg-halo:rgba(0,0,0,.14);--pcg-spot:rgba(150,195,255,.34);--pcg-spot2:rgba(150,195,255,.10);--pcg-ring:rgba(255,255,255,.32);--pcg-sep:rgba(255,255,255,.10);
+--pcg-head-bg:rgba(16,22,36,.55);--pcg-head-bd:rgba(255,255,255,.10);
+--pcg-side-bg:rgba(28,36,54,.38);--pcg-side-bd:rgba(255,255,255,.14);
+--pcg-tile-bg:rgba(28,36,54,.38);--pcg-tile-bd:rgba(255,255,255,.13);
+--pcg-row-bg:rgba(28,36,54,.34);--pcg-row-bd:rgba(255,255,255,.12);
+--pcg-sheet-bg:rgba(26,33,50,.42);--pcg-sheet-bd:rgba(255,255,255,.18);
+` : `
+--pcg-card-bg:rgba(255,255,255,.46);--pcg-fill:linear-gradient(rgba(255,255,255,.46),rgba(255,255,255,.46));--pcg-card-bd:rgba(255,255,255,.78);--pcg-card-blur:blur(20px) saturate(175%);
+--pcg-card-sh:0 12px 34px rgba(30,45,80,.10),0 1px 2px rgba(30,45,80,.06),inset 0 1px 0 rgba(255,255,255,.85);
+--pcg-card-sh-hot:0 26px 58px rgba(30,45,80,.20),0 2px 6px rgba(30,45,80,.08),inset 0 1px 0 rgba(255,255,255,1);
+--pcg-glow:rgba(20,32,60,.10);--pcg-halo:rgba(255,255,255,.42);--pcg-spot:rgba(122,166,255,.40);--pcg-spot2:rgba(122,166,255,.12);--pcg-ring:rgba(255,255,255,.88);--pcg-sep:rgba(30,45,80,.10);
+--pcg-head-bg:rgba(255,255,255,.55);--pcg-head-bd:rgba(255,255,255,.55);
+--pcg-side-bg:rgba(255,255,255,.40);--pcg-side-bd:rgba(255,255,255,.68);
+--pcg-tile-bg:rgba(255,255,255,.36);--pcg-tile-bd:rgba(255,255,255,.60);
+--pcg-row-bg:rgba(255,255,255,.32);--pcg-row-bd:rgba(255,255,255,.55);
+--pcg-sheet-bg:rgba(255,255,255,.30);--pcg-sheet-bd:rgba(255,255,255,.75);
 `;
 
-    const dark = `
-html::before{content:'';position:fixed;inset:0;z-index:-1;pointer-events:none;${bgLayerDark}}
-body,.bg-muted,main{background-color:transparent!important;}
-article[class*="min-w-0"]:not([class*="rounded-lg"]){margin-left:8px!important;margin-right:-12px!important;padding-right:16px!important;}
-article{background-color:rgba(28,36,54,.40)!important;-webkit-backdrop-filter:blur(18px) saturate(150%);backdrop-filter:blur(18px) saturate(150%);border:1px solid rgba(255,255,255,.14)!important;box-shadow:0 10px 30px rgba(0,0,0,.32), inset 0 1px 0 rgba(255,255,255,.10)!important;transition:transform .5s cubic-bezier(.32,.72,0,1),box-shadow .5s cubic-bezier(.32,.72,0,1);will-change:transform;}
-article:hover{transform:translateY(-5px) scale(1.006);box-shadow:0 22px 52px rgba(0,0,0,.46), inset 0 1px 0 rgba(255,255,255,.16)!important;}
-header[class*="h-16"][class*="sticky"][class*="top-0"]{background-color:rgba(16,22,36,.55)!important;-webkit-backdrop-filter:blur(22px) saturate(165%);backdrop-filter:blur(22px) saturate(165%);border-bottom:1px solid rgba(255,255,255,.10)!important;}
-aside div[class*="desktop:sticky"]>div[class*="bg-default"][class*="rounded-lg"]{background-color:rgba(28,36,54,.38)!important;-webkit-backdrop-filter:blur(22px) saturate(160%);backdrop-filter:blur(22px) saturate(160%);border:1px solid rgba(255,255,255,.14)!important;border-radius:12px!important;box-shadow:0 10px 30px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.10)!important;}
-aside div[class*="desktop:sticky"]>div[class*="bg-default"] nav button:hover{background-color:rgba(255,255,255,.08)!important;}
-header form[class*="w-67.5"]{background:rgba(30,38,56,.30)!important;-webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%);border:1px solid rgba(255,255,255,.16)!important;border-radius:12px!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.10),0 6px 18px rgba(0,0,0,.35)!important;transition:background-color .3s,box-shadow .3s!important;}
-header form[class*="w-67.5"]:focus-within{background:rgba(38,48,70,.40)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.14),0 10px 26px rgba(0,0,0,.45)!important;}
-header form[class*="w-67.5"] input{background:transparent!important;}
-header button[aria-label="创作"]{background-color:rgba(250,50,45,.50)!important;background-image:linear-gradient(180deg,rgba(255,255,255,.24),rgba(255,255,255,0) 62%)!important;-webkit-backdrop-filter:blur(18px) saturate(175%);backdrop-filter:blur(18px) saturate(175%);border:1px solid rgba(255,255,255,.30)!important;box-shadow:0 10px 26px rgba(0,0,0,.34),inset 0 1px 0 rgba(255,255,255,.34)!important;border-radius:10px!important;transition:background-color .3s,transform .35s cubic-bezier(.32,.72,0,1),box-shadow .35s!important;}
-header button[aria-label="创作"]:hover{background-color:rgba(250,50,45,.62)!important;transform:translateY(-1px);}
-[data-slot="content"]{background:rgba(26,33,50,.42)!important;-webkit-backdrop-filter:blur(36px) saturate(175%)!important;backdrop-filter:blur(36px) saturate(175%)!important;border:1px solid rgba(255,255,255,.18)!important;border-radius:18px!important;box-shadow:0 26px 70px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.16)!important;}
-[data-slot="content"] a[class*="bg-default"]{background:rgba(38,48,70,.34)!important;-webkit-backdrop-filter:blur(18px) saturate(165%);backdrop-filter:blur(18px) saturate(165%);border:1px solid rgba(255,255,255,.14)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 6px 16px rgba(0,0,0,.24)!important;transition:background-color .3s,transform .35s cubic-bezier(.32,.72,0,1)!important;}
-[data-slot="content"] a[class*="bg-default"]:hover{background:rgba(255,255,255,.10)!important;transform:translateY(-1px);}
-a[class*="aspect-square"]{background-color:rgba(28,36,54,.38)!important;-webkit-backdrop-filter:blur(16px) saturate(150%);backdrop-filter:blur(16px) saturate(150%);border:1px solid rgba(255,255,255,.13)!important;box-shadow:0 8px 22px rgba(0,0,0,.26), inset 0 1px 0 rgba(255,255,255,.10)!important;transition:transform .4s cubic-bezier(.32,.72,0,1),box-shadow .4s,background-color .3s!important;}
-a[class*="aspect-square"]:hover{transform:translateY(-3px);background-color:rgba(255,255,255,.08)!important;box-shadow:0 14px 32px rgba(0,0,0,.36), inset 0 1px 0 rgba(255,255,255,.16)!important;}
-a[class*="overflow-hidden"][class*="min-h-12"]{background-color:rgba(28,36,54,.34)!important;-webkit-backdrop-filter:blur(14px) saturate(150%);backdrop-filter:blur(14px) saturate(150%);border:1px solid rgba(255,255,255,.12)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.10)!important;transition:background-color .3s,transform .3s!important;}
-a[class*="overflow-hidden"][class*="min-h-12"]:hover{background-color:rgba(255,255,255,.08)!important;transform:translateY(-1px);}
-a[class*="posting-entry"]{background-color:rgba(250,50,45,.60)!important;background-image:linear-gradient(180deg,rgba(255,255,255,.22),rgba(255,255,255,0) 62%)!important;-webkit-backdrop-filter:blur(16px) saturate(170%);backdrop-filter:blur(16px) saturate(170%);border:1px solid rgba(255,255,255,.30)!important;box-shadow:0 10px 26px rgba(0,0,0,.32), inset 0 1px 0 rgba(255,255,255,.30)!important;transition:transform .35s cubic-bezier(.32,.72,0,1),box-shadow .35s,background-color .3s!important;}
-a[class*="posting-entry"]:hover{transform:translateY(-1px);background-color:rgba(250,50,45,.72)!important;}
-article *{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;}
-@keyframes pickcat-glass-rise{from{opacity:0;transform:translateY(14px);filter:blur(10px)}to{opacity:1;transform:none;filter:none}}
-article{animation:pickcat-glass-rise .65s cubic-bezier(.32,.72,0,1) both}
-@media (prefers-reduced-motion:reduce){article,a[class*="aspect-square"]{animation:none!important;transition:none!important}}
+    const clearVars = isDark ? `
+--pcg-card-bg:linear-gradient(180deg,rgba(255,255,255,.12),rgba(255,255,255,.03));--pcg-fill:linear-gradient(180deg,rgba(255,255,255,.12),rgba(255,255,255,.03));--pcg-card-bd:rgba(255,255,255,.26);--pcg-card-blur:blur(8px) saturate(180%) brightness(1.10);
+--pcg-card-sh:0 8px 26px rgba(0,0,0,.34),inset 0 1px 0 rgba(255,255,255,.38),inset 0 -1px 0 rgba(255,255,255,.14);
+--pcg-card-sh-hot:0 18px 44px rgba(0,0,0,.50),inset 0 1px 0 rgba(255,255,255,.52),inset 0 -1px 0 rgba(255,255,255,.20);
+--pcg-glow:rgba(255,255,255,.55);--pcg-halo:rgba(255,255,255,.14);--pcg-spot:rgba(255,255,255,.30);--pcg-spot2:rgba(255,255,255,.08);--pcg-ring:rgba(255,255,255,.70);--pcg-sep:rgba(255,255,255,.12);
+--pcg-head-bg:rgba(16,22,36,.35);--pcg-head-bd:rgba(255,255,255,.18);
+--pcg-side-bg:rgba(255,255,255,.05);--pcg-side-bd:rgba(255,255,255,.16);
+--pcg-tile-bg:rgba(255,255,255,.05);--pcg-tile-bd:rgba(255,255,255,.16);
+--pcg-row-bg:rgba(255,255,255,.04);--pcg-row-bd:rgba(255,255,255,.14);
+--pcg-sheet-bg:rgba(20,26,42,.45);--pcg-sheet-bd:rgba(255,255,255,.20);
+` : `
+--pcg-card-bg:linear-gradient(180deg,rgba(255,255,255,.30),rgba(255,255,255,.06));--pcg-fill:linear-gradient(180deg,rgba(255,255,255,.30),rgba(255,255,255,.06));--pcg-card-bd:rgba(255,255,255,.55);--pcg-card-blur:blur(8px) saturate(200%);
+--pcg-card-sh:0 10px 30px rgba(30,45,80,.12),0 1px 1px rgba(30,45,80,.06),inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(255,255,255,.45);
+--pcg-card-sh-hot:0 20px 48px rgba(30,45,80,.18),inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(255,255,255,.55);
+--pcg-glow:rgba(255,255,255,.90);--pcg-halo:rgba(255,255,255,.55);--pcg-spot:rgba(140,180,255,.40);--pcg-spot2:rgba(140,180,255,.12);--pcg-ring:rgba(255,255,255,.98);--pcg-sep:rgba(30,45,80,.10);
+--pcg-head-bg:rgba(255,255,255,.12);--pcg-head-bd:rgba(255,255,255,.45);
+--pcg-side-bg:rgba(255,255,255,.10);--pcg-side-bd:rgba(255,255,255,.45);
+--pcg-tile-bg:rgba(255,255,255,.10);--pcg-tile-bd:rgba(255,255,255,.45);
+--pcg-row-bg:rgba(255,255,255,.08);--pcg-row-bd:rgba(255,255,255,.40);
+--pcg-sheet-bg:rgba(255,255,255,.12);--pcg-sheet-bd:rgba(255,255,255,.60);
 `;
 
-    // 站点用 Tailwind 的 @layer + !important 锁色，把规则放进最先声明的 properties 层，
-    // 才能在 !important 层叠中压过它
-    style.textContent = '@layer properties {' + (isDark ? dark : light) + '}';
+    const base = `
+html::before{content:'';position:fixed;inset:0;z-index:-1;pointer-events:none;${bgLayer}}
+body,.bg-muted,main{background-color:transparent!important;}
+
+[${GLASS_CARD_ATTR}]{position:relative;border-radius:16px!important;background-color:transparent!important;background-image:radial-gradient(circle 86px at var(--pcg-mx,50%) var(--pcg-my,50%),rgba(255,253,249,calc(.58*var(--pcg-glow-a,0))) 0%,rgba(255,251,246,calc(.19*var(--pcg-glow-a,0))) 44%,rgba(255,251,246,0) 76%),radial-gradient(circle 126px at var(--pcg-mx,50%) var(--pcg-my,50%),rgba(255,222,190,calc(.12*var(--pcg-glow-a,0))) 0%,rgba(255,228,200,calc(.04*var(--pcg-glow-a,0))) 52%,rgba(255,228,200,0) 80%),var(--pcg-fill)!important;-webkit-backdrop-filter:var(--pcg-card-blur)!important;backdrop-filter:var(--pcg-card-blur)!important;border:1px solid var(--pcg-card-bd)!important;box-shadow:var(--pcg-card-sh)!important;transition:transform .5s cubic-bezier(.32,.72,0,1),box-shadow .5s cubic-bezier(.32,.72,0,1),--pcg-glow-a .18s ease-out!important;}
+[${GLASS_CARD_ATTR}]:hover{transform:translateY(-6px) scale(1.008)!important;box-shadow:var(--pcg-card-sh-hot)!important;--pcg-glow-a:1;}
+[${GLASS_CARD_ATTR}]::before{content:'';position:absolute;inset:0;border-radius:inherit;pointer-events:none;box-shadow:inset 0 0 0 1px var(--pcg-ring);opacity:.28;z-index:1;}
+[data-pc-work]{position:relative;}
+[data-pc-work]::after{content:'';position:absolute;inset:0;border-radius:inherit;pointer-events:none;z-index:2;background-image:radial-gradient(circle 108px at var(--pcg-mx,50%) var(--pcg-my,50%),rgba(255,252,246,calc(.34*var(--pcg-glow-a,0))) 0%,rgba(255,246,236,calc(.11*var(--pcg-glow-a,0))) 55%,rgba(255,246,236,0) 82%);}
+
+[${GLASS_ZONE_ATTR}]{background:var(--pcg-card-bg)!important;-webkit-backdrop-filter:var(--pcg-card-blur)!important;backdrop-filter:var(--pcg-card-blur)!important;border:1px solid var(--pcg-card-bd)!important;border-radius:20px!important;box-shadow:var(--pcg-card-sh)!important;padding:18px 18px 96px!important;margin-top:18px!important;}
+[${GLASS_ZONE_ATTR}] article{background:transparent!important;border:0!important;box-shadow:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;border-radius:0!important;animation:none!important;transition:none!important;transform:none!important;will-change:auto!important;}
+[${GLASS_ZONE_ATTR}] article::before,[${GLASS_ZONE_ATTR}] article::after{display:none!important;}
+[${GLASS_ZONE_ATTR}] article:hover{transform:none!important;box-shadow:none!important;}
+[${GLASS_ZONE_ATTR}] .post-comment-replies{background-color:transparent!important;border:0!important;box-shadow:none!important;}
+
+header[class*="sticky"][class*="top-0"]{background-color:var(--pcg-head-bg)!important;-webkit-backdrop-filter:blur(22px) saturate(175%)!important;backdrop-filter:blur(22px) saturate(175%)!important;border-bottom:1px solid var(--pcg-head-bd)!important;}
+aside div[class*="desktop:sticky"]>div[class*="bg-default"][class*="rounded-lg"]{background-color:var(--pcg-side-bg)!important;-webkit-backdrop-filter:blur(22px) saturate(180%)!important;backdrop-filter:blur(22px) saturate(180%)!important;border:1px solid var(--pcg-side-bd)!important;border-radius:16px!important;box-shadow:var(--pcg-card-sh)!important;}
+aside div[class*="desktop:sticky"]>div[class*="bg-default"] nav button:hover{background-color:rgba(127,127,127,.14)!important;}
+header form[class*="w-67.5"]{background:var(--pcg-row-bg)!important;-webkit-backdrop-filter:blur(22px) saturate(200%)!important;backdrop-filter:blur(22px) saturate(200%)!important;border:1px solid var(--pcg-row-bd)!important;border-radius:14px!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.60),0 6px 18px rgba(30,45,80,.09)!important;transition:background-color .3s,box-shadow .3s!important;}
+header form[class*="w-67.5"]:focus-within{box-shadow:inset 0 1px 0 rgba(255,255,255,.70),0 10px 26px rgba(30,45,80,.16)!important;}
+header form[class*="w-67.5"] input{background:transparent!important;}
+header button[aria-label="创作"]{background-color:rgba(250,50,45,.58)!important;background-image:linear-gradient(180deg,rgba(255,255,255,.34),rgba(255,255,255,0) 62%)!important;-webkit-backdrop-filter:blur(18px) saturate(190%)!important;backdrop-filter:blur(18px) saturate(190%)!important;border:1px solid rgba(255,255,255,.70)!important;box-shadow:0 10px 26px rgba(220,50,70,.28),inset 0 1px 0 rgba(255,255,255,.70)!important;border-radius:12px!important;transition:background-color .3s,transform .35s cubic-bezier(.32,.72,0,1),box-shadow .35s!important;}
+header button[aria-label="创作"]:hover{background-color:rgba(250,50,45,.68)!important;transform:translateY(-1px);}
+[data-slot="content"]{background:var(--pcg-sheet-bg)!important;-webkit-backdrop-filter:blur(34px) saturate(200%)!important;backdrop-filter:blur(34px) saturate(200%)!important;border:1px solid var(--pcg-sheet-bd)!important;border-radius:20px!important;box-shadow:0 26px 70px rgba(25,40,75,.22),inset 0 1px 0 rgba(255,255,255,.90)!important;}
+[data-slot="content"] a[class*="bg-default"]{background:var(--pcg-row-bg)!important;-webkit-backdrop-filter:blur(18px) saturate(185%)!important;backdrop-filter:blur(18px) saturate(185%)!important;border:1px solid var(--pcg-row-bd)!important;border-radius:12px!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.60)!important;transition:background-color .3s,transform .35s cubic-bezier(.32,.72,0,1)!important;}
+[data-slot="content"] a[class*="bg-default"]:hover{transform:translateY(-1px);}
+a[class*="aspect-square"]{background-color:var(--pcg-tile-bg)!important;-webkit-backdrop-filter:blur(16px) saturate(175%)!important;backdrop-filter:blur(16px) saturate(175%)!important;border:1px solid var(--pcg-tile-bd)!important;border-radius:14px!important;box-shadow:0 8px 22px rgba(30,45,80,.07),inset 0 1px 0 rgba(255,255,255,.78)!important;transition:transform .4s cubic-bezier(.32,.72,0,1),box-shadow .4s,background-color .3s!important;}
+a[class*="aspect-square"]:hover{transform:translateY(-4px);box-shadow:0 16px 34px rgba(30,45,80,.14),inset 0 1px 0 rgba(255,255,255,.90)!important;}
+a[class*="overflow-hidden"][class*="min-h-12"]{background-color:var(--pcg-row-bg)!important;-webkit-backdrop-filter:blur(14px) saturate(165%)!important;backdrop-filter:blur(14px) saturate(165%)!important;border:1px solid var(--pcg-row-bd)!important;border-radius:12px!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.60)!important;transition:background-color .3s,transform .3s!important;}
+a[class*="overflow-hidden"][class*="min-h-12"]:hover{transform:translateY(-1px);}
+a[class*="posting-entry"]{background-color:rgba(250,50,45,.62)!important;background-image:linear-gradient(180deg,rgba(255,255,255,.30),rgba(255,255,255,0) 62%)!important;-webkit-backdrop-filter:blur(16px) saturate(180%)!important;backdrop-filter:blur(16px) saturate(180%)!important;border:1px solid rgba(255,255,255,.60)!important;border-radius:14px!important;box-shadow:0 10px 26px rgba(220,50,70,.24),inset 0 1px 0 rgba(255,255,255,.62)!important;transition:transform .35s cubic-bezier(.32,.72,0,1),box-shadow .35s,background-color .3s!important;}
+a[class*="posting-entry"]:hover{transform:translateY(-1px);}
+article *{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;}
+html[data-pc-page="editor"] textarea,html[data-pc-page="editor"] [contenteditable="true"],html[data-pc-comments] textarea,html[data-pc-comments] [contenteditable="true"]{background-color:rgba(255,255,255,.34)!important;background-image:none!important;-webkit-backdrop-filter:blur(14px) saturate(170%)!important;backdrop-filter:blur(14px) saturate(170%)!important;border:0!important;border-radius:12px!important;box-shadow:inset 0 0 0 1px var(--pcg-row-bd),inset 0 1px 0 rgba(255,255,255,.75)!important;}
+html[data-pc-page="editor"] div[class*="rounded-lg"][class*="border"],html[data-pc-page="editor"] div[class*="rounded"][class*="bg-default"],html[data-pc-page="editor"] [class*="toolbar"],html[data-pc-comments] form{background-color:transparent!important;background-image:var(--pcg-fill)!important;-webkit-backdrop-filter:var(--pcg-card-blur)!important;backdrop-filter:var(--pcg-card-blur)!important;border:1px solid var(--pcg-card-bd)!important;border-radius:16px!important;box-shadow:var(--pcg-card-sh)!important;}
+html[data-pc-comments] button[type="submit"],html[data-pc-comments] button[class*="primary"]{background-image:linear-gradient(180deg,rgba(255,255,255,.40),rgba(255,255,255,0) 62%)!important;-webkit-backdrop-filter:blur(14px) saturate(185%)!important;backdrop-filter:blur(14px) saturate(185%)!important;border:1px solid rgba(255,255,255,.62)!important;border-radius:10px!important;box-shadow:0 8px 20px rgba(220,50,70,.18),inset 0 1px 0 rgba(255,255,255,.72)!important;}
+html[data-pc-page="profile"] div[class*="bg-default"][class*="rounded-lg"]{background-color:transparent!important;background-image:var(--pcg-fill)!important;-webkit-backdrop-filter:var(--pcg-card-blur)!important;backdrop-filter:var(--pcg-card-blur)!important;border:1px solid var(--pcg-card-bd)!important;border-radius:18px!important;box-shadow:var(--pcg-card-sh)!important;}
+/* 回复输入框：真正可见的框是 div.reply-composer，textarea 本身透明 */
+div[class*="reply-composer"]:not(textarea){background-color:transparent!important;background-image:var(--pcg-fill)!important;-webkit-backdrop-filter:var(--pcg-card-blur)!important;backdrop-filter:var(--pcg-card-blur)!important;border:1px solid var(--pcg-card-bd)!important;border-radius:14px!important;box-shadow:var(--pcg-card-sh)!important;transition:box-shadow .3s!important;}
+div[class*="reply-composer"]:not(textarea) textarea{background:transparent!important;background-image:none!important;border:0!important;box-shadow:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;border-radius:10px!important;}
+button[aria-label="发送评论"]{background-color:rgba(250,50,45,.55)!important;background-image:linear-gradient(180deg,rgba(255,255,255,.42),rgba(255,255,255,0) 62%)!important;-webkit-backdrop-filter:blur(14px) saturate(190%)!important;backdrop-filter:blur(14px) saturate(190%)!important;border:1px solid rgba(255,255,255,.72)!important;border-radius:10px!important;box-shadow:0 8px 20px rgba(220,50,70,.24),inset 0 1px 0 rgba(255,255,255,.80)!important;color:#fff!important;transition:transform .35s cubic-bezier(.32,.72,0,1),box-shadow .35s!important;}
+button[aria-label="发送评论"]:hover{transform:translateY(-1px);box-shadow:0 12px 26px rgba(220,50,70,.30),inset 0 1px 0 rgba(255,255,255,.90)!important;}
+html[data-pc-glass="clear"] div[class*="reply-composer"]:not(textarea){border-color:transparent!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 10px 30px rgba(30,45,80,.10)!important;}
+html[data-pc-page="notice"] [data-pc-card]:hover{transform:none!important;}
+/* 创作者中心是后台管理界面：列表项不做上浮，只留玻璃与光团，免得鼠标划过一行就跳 */
+html[data-pc-page="creator"] [data-pc-card]:hover{transform:none!important;}
+html[data-pc-page="creator"] [data-pc-card]{border-radius:14px!important;transition:box-shadow .45s cubic-bezier(.32,.72,0,1),--pcg-glow-a .18s ease-out!important;}
+/* 侧栏导航里的当前项保持站点自己的底色，别被玻璃盖掉 */
+html[data-pc-page="creator"] aside [data-pc-card]{border-radius:16px!important;}
+@media (prefers-reduced-motion:reduce){[${GLASS_CARD_ATTR}]{transition:none!important}}
+`;
+
+    // 通透玻璃：接近苹果液态玻璃 —— 边缘一圈光折射，中间几乎透明，像水珠
+    const clearCss = `
+html[data-pc-glass="clear"] [${GLASS_CARD_ATTR}]{border-color:transparent!important;}
+html[data-pc-glass="clear"] [${GLASS_CARD_ATTR}]::before{content:'';position:absolute;inset:0;border-radius:inherit;pointer-events:none;padding:1.8px;background:conic-gradient(from 200deg at 50% 50%,rgba(255,255,255,1),rgba(125,215,255,.55) 13%,rgba(30,45,80,.16) 21%,rgba(255,255,255,.90) 33%,rgba(255,170,225,.48) 45%,rgba(30,45,80,.18) 53%,rgba(255,255,255,1) 68%,rgba(170,255,215,.45) 80%,rgba(30,45,80,.14) 88%,rgba(255,255,255,1));-webkit-mask:linear-gradient(#000,#000) content-box,linear-gradient(#000,#000);-webkit-mask-composite:xor;mask-composite:exclude;box-shadow:none;opacity:1;z-index:3;}
+html[data-pc-glass="clear"] [${GLASS_ZONE_ATTR}]{border-color:transparent!important;}
+html[data-pc-glass="clear"] [${GLASS_ZONE_ATTR}]::before{content:'';position:absolute;inset:0;border-radius:inherit;pointer-events:none;padding:1.8px;background:conic-gradient(from 200deg at 50% 50%,rgba(255,255,255,1),rgba(125,215,255,.50) 13%,rgba(30,45,80,.14) 21%,rgba(255,255,255,.88) 33%,rgba(255,170,225,.42) 45%,rgba(30,45,80,.16) 53%,rgba(255,255,255,1) 68%,rgba(170,255,215,.40) 80%,rgba(30,45,80,.12) 88%,rgba(255,255,255,1));-webkit-mask:linear-gradient(#000,#000) content-box,linear-gradient(#000,#000);-webkit-mask-composite:xor;mask-composite:exclude;box-shadow:none;z-index:3;}
+html[data-pc-glass="clear"] [${GLASS_ZONE_ATTR}]{position:relative;}
+`;
+
+    const glowProp = '@property --pcg-glow-a{syntax:"<number>";inherits:true;initial-value:0;}';
+    const css = glowProp + ':root{' + frostedVars + '}html[data-pc-glass="clear"]{' + clearVars + '}' + base + clearCss;
+    if (style.textContent !== css) style.textContent = css;
+
+    startGlassZones();
+    bindGlassGlow();
+}
+
+// ==========================================
+// 背景高斯模糊：完全独立于液态玻璃，只糊背景层（静态图 / GIF / 视频）
+// ==========================================
+const BG_BLUR_STYLE_ID = 'pickcat-bg-blur-style';
+const BG_BLUR_LAYER_ID = 'pickcat-bg-blur-layer';
+
+function bgBlurLayer() {
+    let el = document.getElementById(BG_BLUR_LAYER_ID);
+    if (!el && document.body) {
+        el = document.createElement('div');
+        el.id = BG_BLUR_LAYER_ID;
+        el.setAttribute('aria-hidden', 'true');
+        document.body.insertBefore(el, document.body.firstChild);
+    }
+    return el;
+}
+
+function applyBgBlur(on) {
+    document.documentElement.setAttribute('data-pc-bgblur', on ? '1' : '0');
+    let style = document.getElementById(BG_BLUR_STYLE_ID);
+    if (!on) {
+        if (style) style.remove();
+        const old = document.getElementById(BG_BLUR_LAYER_ID);
+        if (old) old.remove();
+        return;
+    }
+    if (!style) {
+        style = document.createElement('style');
+        style.id = BG_BLUR_STYLE_ID;
+        (document.head || document.documentElement).appendChild(style);
+    }
+    const css = '#' + BG_BLUR_LAYER_ID + '{position:fixed;left:-3vw;top:-3vh;width:106vw;height:106vh;pointer-events:none;z-index:-2;background-size:cover;background-position:center;background-repeat:no-repeat;filter:blur(26px) saturate(115%);}'
+        + 'html[data-pc-bgblur="1"] [id="' + BG_MEDIA_LAYER_ID + '"] video,html[data-pc-bgblur="1"] [id="' + BG_MEDIA_LAYER_ID + '"] img{filter:blur(26px) saturate(115%);transform:scale(1.06);}';
+    if (style.textContent !== css) style.textContent = css;
+    if (!document.body) return;
+    const layer = bgBlurLayer();
+    if (!layer) return;
+    // 静态背景图：复制一份到模糊层（动态背景走媒体层自己的 filter）
+    const htmlBg = (document.documentElement.style.getPropertyValue('background-image') || '').trim();
+    const useMedia = !!bgMediaPlayUrl;
+    const bg = (!useMedia && htmlBg) ? htmlBg : 'none';
+    if (layer.style.backgroundImage !== bg) layer.style.backgroundImage = bg;
+}
+
+// ==========================================
+// 灵动动画：滚轮惯性缓停 + 帖子 / 作品切换时的滑出滑入
+// ==========================================
+const MOTION_ATTR = 'data-pc-motion';
+const MOTION_STYLE_ID = 'pickcat-motion-style';
+const MOTION_NAV_FLAG = 'pickcatMotionNavTo';
+let motionWheelBound = false;
+let motionNavBound = false;
+let motionEnterDone = false;
+let motionGlideRaf = 0;
+let motionWheelVel = 0;
+let motionWheelStopTimer = 0;
+let motionScrollerEl = null;
+
+function motionScrollEl() {
+    if (motionScrollerEl && motionScrollerEl.isConnected) return motionScrollerEl;
+    const sels = ['.v3-scroll-body', '.v3-scroll-body.isPc'];
+    for (let i = 0; i < sels.length; i++) {
+        const el = document.querySelector(sels[i]);
+        if (el && el.scrollHeight > el.clientHeight + 40) { motionScrollerEl = el; return el; }
+    }
+    motionScrollerEl = null;
+    return null;
+}
+
+function motionScrollBy(v) {
+    const el = motionScrollEl();
+    if (el) el.scrollTop = el.scrollTop + v;
+    else window.scrollBy(0, v);
+}
+
+let motionBrakeTimers = [];
+
+function clearMotionBrake() {
+    for (let i = 0; i < motionBrakeTimers.length; i++) clearTimeout(motionBrakeTimers[i]);
+    motionBrakeTimers = [];
+}
+
+// 刹车：整页不再「一块铁板」整体滑行，而是让每条卡片按队列各自往前冲一点、再各自缓停。
+// 越靠后的卡片位移更大、停得更晚，卡片之间会短暂拉开再各自归位，
+// 读起来就是前面先慢慢停、后面跟着停。
+// 刹车只给「信息流里的帖子卡」：个人主页 / 通知 / 创作者中心 / 作品页那些布局
+// 一旦跟着散开就显得诡异，所以这里单独收一份列表，不再复用整页收集
+function collectBrakeCards() {
+    const path = String(location.pathname || '/');
+    const isFeed = path === '/' || path === '/forum' || path.startsWith('/forum/category') || path.startsWith('/forum/tag');
+    if (!isFeed) return [];
+    return Array.from(document.querySelectorAll('main article')).filter((el) => el.offsetHeight > 0 && !el.closest('aside'));
+}
+
+function motionBrake(v) {
+    clearMotionBrake();
+    const items = collectBrakeCards();
+    if (!items.length) return;
+    const mag = Math.min(1, Math.abs(v) / 28);
+    if (mag < 0.08) return;
+    const dir = v > 0 ? -1 : 1;   // 向下滚 = 内容向上跑，卡片先向上偏
+    items.forEach((el, i) => {
+        const k = Math.min(i, 10);
+        const lag = k * 18;
+        const dur = 230 + k * 30;
+        const dist = dir * (3.4 + k * 1.6) * mag;
+        motionSet(el, 'transition', 'transform ' + Math.round(dur * 0.42) + 'ms cubic-bezier(.2,.9,.4,1) ' + lag + 'ms');
+        motionSet(el, 'transform', 'translateY(' + dist.toFixed(1) + 'px)');
+        motionBrakeTimers.push(setTimeout(() => {
+            motionSet(el, 'transition', 'transform ' + dur + 'ms cubic-bezier(.16,1,.3,1)');
+            motionSet(el, 'transform', 'translateY(0px)');
+        }, Math.round(dur * 0.42) + lag));
+        motionBrakeTimers.push(setTimeout(() => motionClear(el), dur * 1.7 + lag + 120));
+    });
+}
+
+function bindMotionWheel() {
+    if (motionWheelBound) return;
+    motionWheelBound = true;
+    window.addEventListener('wheel', (e) => {
+        if (document.documentElement.getAttribute(MOTION_ATTR) !== '1') return;
+        if (e.ctrlKey) return;
+        const t = e.target;
+        if (t && t.closest && t.closest('input,textarea,select,[contenteditable="true"],[data-pc-noscroll]')) return;
+        const dy = Number(e.deltaY) || 0;
+        if (!dy) return;
+        clearMotionBrake();
+        motionWheelVel = Math.max(-52, Math.min(52, dy * 0.24));
+        document.documentElement.classList.add('pc-motion-scrolling');
+        if (motionWheelStopTimer) clearTimeout(motionWheelStopTimer);
+        motionWheelStopTimer = setTimeout(() => {
+            motionWheelStopTimer = 0;
+            document.documentElement.classList.remove('pc-motion-scrolling');
+            motionBrake(motionWheelVel);
+        }, 110);
+    }, { passive: true });
+}
+
+// 收集要参与滑动的条目：先把信息流条目按顺序排好，再补右侧固定卡片
+function collectMotionItems() {
+    let items = Array.from(document.querySelectorAll('main article'));
+    if (!items.length) items = Array.from(document.querySelectorAll('main a[href*="/works/"]'));
+    const out = [];
+    items.forEach((el) => {
+        if (!el || out.indexOf(el) >= 0) return;
+        if (out.some((o) => o.contains(el))) return;
+        if (!el.offsetHeight) return;
+        out.push(el);
+    });
+    const aside = document.querySelector('aside');
+    if (aside) {
+        const cards = Array.from(aside.querySelectorAll('a[class*="aspect-square"], a[class*="posting-entry"], a[class*="overflow-hidden"][class*="min-h-12"], div[class*="bg-default"]'));
+        cards.forEach((el) => {
+            if (!el.offsetHeight) return;
+            if (out.some((o) => o === el || o.contains(el) || el.contains(o))) return;
+            out.push(el);
+        });
+    }
+    return out.slice(0, 46);
+}
+
+function motionSet(el, prop, val) {
+    try { el.style.setProperty(prop, val, 'important'); } catch (e) { /* ignore */ }
+}
+
+function motionClear(el) {
+    try {
+        el.style.removeProperty('transform');
+        el.style.removeProperty('opacity');
+        el.style.removeProperty('transition');
+        el.style.removeProperty('transition-delay');
+    } catch (e) { /* ignore */ }
+}
+
+function runMotionExit() {
+    const items = collectMotionItems();
+    items.forEach((el, i) => {
+        motionSet(el, 'transition', 'transform .42s cubic-bezier(.4,0,.7,1), opacity .42s ease');
+        motionSet(el, 'transition-delay', Math.min(i, 14) * 20 + 'ms');
+        void el.offsetWidth;
+        setTimeout(() => {
+            motionSet(el, 'transform', 'translateX(-84px)');
+            motionSet(el, 'opacity', '0');
+        }, 0);
+    });
+    const wait = 300 + Math.min(items.length, 14) * 20;
+    return new Promise((resolve) => setTimeout(resolve, wait));
+}
+
+// 逐条从右侧滑进来（越往下越晚），帖子页 / 作品页共用
+function motionEnterItems(items) {
+    items.forEach((el, i) => {
+        const delay = Math.min(i, 16) * 42;
+        motionSet(el, 'transition', 'none');
+        motionSet(el, 'transform', 'translateX(72px)');
+        motionSet(el, 'opacity', '0');
+        void el.offsetWidth;   // 让「起点状态」先落地，否则两次样式会被合并、动画不触发
+        setTimeout(() => {
+            motionSet(el, 'transition', 'transform .62s cubic-bezier(.22,1,.36,1) ' + delay + 'ms, opacity .46s ease ' + delay + 'ms');
+            motionSet(el, 'transform', 'translateX(0)');
+            motionSet(el, 'opacity', '1');
+        }, 20);
+        setTimeout(() => motionClear(el), 1500 + delay);
+    });
+}
+
+// 站内软导航（Nuxt 客户端路由）不会重跑 loadAllConfigs，所以这里自己盯着列表出现
+function watchMotionEnter(path) {
+    const t0 = Date.now();
+    const iv = setInterval(() => {
+        if (Date.now() - t0 > 5000) { clearInterval(iv); return; }
+        if (location.pathname !== path) return;
+        const items = collectMotionItems();
+        if (items.length < 2) return;
+        clearInterval(iv);
+        motionEnterItems(items);
+    }, 70);
+}
+
+function runMotionEnter() {
+    if (motionEnterDone) return;
+    motionEnterDone = true;
+    let target = '';
+    try { target = sessionStorage.getItem(MOTION_NAV_FLAG) || ''; } catch (e) { target = ''; }
+    if (!target || target !== location.pathname) return;
+    try { sessionStorage.removeItem(MOTION_NAV_FLAG); } catch (e) { /* ignore */ }
+    let tries = 0;
+    const tick = () => {
+        const items = collectMotionItems();
+        if (items.length < 2 && tries++ < 45) { setTimeout(tick, 120); return; }
+        motionEnterItems(items);
+    };
+    setTimeout(tick, 140);
+}
+
+let motionBypassNav = false;
+
+function bindMotionNav() {
+    if (motionNavBound) return;
+    motionNavBound = true;
+    document.addEventListener('click', (e) => {
+        // 放行我们自己补发的那一次点击，交给站点原生路由（不整页刷新）
+        if (motionBypassNav) { motionBypassNav = false; return; }
+        if (document.documentElement.getAttribute(MOTION_ATTR) !== '1') return;
+        if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+        if (!a || !a.closest('header')) return;
+        let url = null;
+        try { url = new URL(a.getAttribute('href'), location.href); } catch (err) { return; }
+        if (url.origin !== location.origin) return;
+        if (url.pathname !== '/' && url.pathname !== '/works') return;
+        if (url.pathname === location.pathname) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const target = url.pathname;
+        try { sessionStorage.setItem(MOTION_NAV_FLAG, target); } catch (err) { /* ignore */ }
+        runMotionExit().then(() => {
+            watchMotionEnter(target);
+            motionBypassNav = true;
+            a.click();     // 交回站点自己导航：帖子页 ↔ 作品页是软切换，不会白屏重载
+        });
+    }, true);
+}
+
+function applyMotion(on) {
+    document.documentElement.setAttribute(MOTION_ATTR, on ? '1' : '0');
+    if (!on) document.documentElement.classList.remove('pc-motion-scrolling');
+    let style = document.getElementById(MOTION_STYLE_ID);
+    if (!on) {
+        if (style) style.remove();
+        clearMotionBrake();
+        return;
+    }
+    if (!style) {
+        style = document.createElement('style');
+        style.id = MOTION_STYLE_ID;
+        (document.head || document.documentElement).appendChild(style);
+    }
+    const css = `
+html[data-pc-motion="1"] main article,html[data-pc-motion="1"] main a[href*="/works/"]{will-change:transform;}
+html[data-pc-motion="1"].pc-motion-scrolling [data-pc-card]{transform:scale(.988)!important;box-shadow:0 20px 44px rgba(30,45,80,.14)!important;}
+html[data-pc-motion="1"] main article{transition:transform .55s cubic-bezier(.22,1,.36,1),box-shadow .55s!important;}
+@media (prefers-reduced-motion:reduce){html[data-pc-motion="1"] main article{transition:none!important}}
+`;
+    if (style.textContent !== css) style.textContent = css;
+    bindMotionWheel();
+    bindMotionNav();
+    runMotionEnter();
 }
 
 const POST_POPUP_HOST_ID = 'pickcat-post-popup-host';
@@ -1552,11 +2048,31 @@ let bellPreviewTimer = null;
 let bellPreviewHideTimer = null;
 let bellPreviewWatch = null;
 
+/* 通知文案：与站点改版后的 19 种通知类型一一对应 */
+const BELL_NOTIF_TEXT = {
+    REPLY_CREATED: '回复了你',
+    WORK_COMMENT_CREATED: '评论了你的作品',
+    WORK_COMMENT_REPLY_CREATED: '回复了你的评论',
+    USER_MENTIONED: '在帖子里 @了你',
+    WORK_COMMENT_MENTIONED: '在评论中 @了你',
+    POST_LIKED: '赞了你的帖子',
+    WORK_LIKED: '赞了你的作品',
+    WORK_COMMENT_LIKED: '赞了你的评论',
+    USER_FOLLOWED: '关注了你',
+    FOLLOWED_AUTHOR_TOPIC_PUBLISHED: '发布了新帖子',
+    FOLLOWED_AUTHOR_WORK_PUBLISHED: '发布了新作品',
+    TOPIC_EVENT: '参与的帖子有新动态',
+    LEVEL_CERTIFICATION: '等级认证有新进展',
+    MANAGEMENT_ACTION: '社区管理通知',
+    TAKEDOWN_APPEAL_DECIDED: '下架申诉有结果了',
+    WORK_FORK_WARNING: '对你的作品提了 fork 警告',
+    WORK_FORK_WARNING_CLEARED: 'fork 警告已解除',
+    WORK_FORK_APPEAL_DECIDED: 'fork 申诉有结果了',
+    QUESTION_DUPLICATE_REQUEST_DECIDED: '问答重复申请有结果了'
+};
+
 function bellNotifText(type) {
-    if (type === 'REPLY_CREATED') return '回复了你';
-    if (type === 'POST_LIKED') return '赞了你的帖子';
-    if (type === 'USER_MENTIONED') return '在帖子里提到了你';
-    return '有新消息';
+    return BELL_NOTIF_TEXT[String(type || '').toUpperCase()] || '有新消息';
 }
 
 const BELL_ANIM_FRAMES = 12;
@@ -2423,15 +2939,32 @@ function saveWidgets(list) {
 }
 
 
-/* ---- 信息角标（@ / 回复 / 点赞 / 系统）---- */
+/* ---- 信息角标（回复与 @ / 收到的赞 / 关注动态 / 系统通知）----
+   站点 2026-12 改版后消息中心分成 4 个 tab（?tab=reply|like|follow|system），
+   这四组正好覆盖 /api/v1/notification-summary 里 unreadCountByType 的全部 19 个类型，
+   角标按同一套分组显示，数字和站点 tab 上的一致。 */
 const NOTIFY_TTL = 8 * 1000;
 const NOTIFY_POLL = 10 * 1000;
 let notifyWatching = false;
 let notifyPollTimer = null;
 let notifyLastHref = '';
-const NOTIFY_KEYS = ['mention', 'reply', 'like', 'sys'];
+const NOTIFY_KEYS = ['reply', 'like', 'follow', 'sys'];
+const NOTIFY_GROUPS = {
+    reply: ['REPLY_CREATED', 'WORK_COMMENT_CREATED', 'WORK_COMMENT_REPLY_CREATED', 'USER_MENTIONED', 'WORK_COMMENT_MENTIONED'],
+    like: ['POST_LIKED', 'WORK_LIKED', 'WORK_COMMENT_LIKED'],
+    follow: ['FOLLOWED_AUTHOR_TOPIC_PUBLISHED', 'FOLLOWED_AUTHOR_WORK_PUBLISHED'],
+    sys: [
+        'MANAGEMENT_ACTION', 'TOPIC_EVENT', 'LEVEL_CERTIFICATION', 'USER_FOLLOWED',
+        'WORK_FORK_WARNING', 'WORK_FORK_WARNING_CLEARED', 'WORK_FORK_APPEAL_DECIDED',
+        'TAKEDOWN_APPEAL_DECIDED', 'QUESTION_DUPLICATE_REQUEST_DECIDED'
+    ]
+};
+const NOTIFY_TYPE_GROUP = {};
+Object.keys(NOTIFY_GROUPS).forEach((g) => { NOTIFY_GROUPS[g].forEach((t) => { NOTIFY_TYPE_GROUP[t] = g; }); });
+const NOTIFY_TAB = { reply: 'reply', like: 'like', follow: 'follow', sys: 'system' };
+const NOTIFY_LABEL = { reply: '回复与 @', like: '收到的赞', follow: '关注动态', sys: '系统通知' };
 const notifySeenTypes = new Set();
-let notifyData = { at: 0, ok: false, pending: false, counts: { mention: 0, reply: 0, like: 0, sys: 0 } };
+let notifyData = { at: 0, ok: false, pending: false, counts: { reply: 0, like: 0, follow: 0, sys: 0 } };
 
 /* 站点通知类型不止 REPLY_CREATED 一种（评论/追更/楼层回复各有一套命名），
    只按三个枚举精确匹配会把回复漏到「系统通知」里。改成读所有可能的类型字段，
@@ -2454,17 +2987,24 @@ function notifyTypeText(it) {
     return parts.join(' ');
 }
 
+/* 先按站点真实枚举精确归组；只有完全没见过的类型才退回关键词兜底 */
 function notifyClassify(it) {
-    const t = notifyTypeText(it).toUpperCase();
-    if (/MENTION|TAGGED|MENTIONED|USER_AT|_AT_|@/.test(t)) return 'mention';
+    const parts = notifyTypeText(it).toUpperCase().split(/\s+/).filter(Boolean);
+    for (let i = 0; i < parts.length; i++) {
+        const g = NOTIFY_TYPE_GROUP[parts[i]];
+        if (g) return g;
+    }
+    const t = parts.join(' ');
+    if (/MENTION|USER_AT|_AT_|@/.test(t)) return 'reply';
     if (/REPLY|REPLIED|COMMENT|RESPOND|ANSWER|QUOTE|FEEDBACK|回复|评论|追更/.test(t)) return 'reply';
     if (/LIKE|LIKED|THUMB|VOTE|FAVOU?RITE|STAR|HEART|REACTION|点赞|赞/.test(t)) return 'like';
-    if (t && !/^[0-9\s]+$/.test(t)) return 'sys';
+    if (/FOLLOW|SUBSCRIBE|关注|新作品|新帖/.test(t)) return 'follow';
     /* 类型字段缺失或只有数字枚举时，看结构兜底 */
     if (it && typeof it === 'object') {
         if (it.comment || it.reply || it.replyId || it.commentId) return 'reply';
         if (it.like || it.likeId) return 'like';
-        if (it.mention || it.mentionId) return 'mention';
+        if (it.mention || it.mentionId) return 'reply';
+        if (it.follow || it.followedUserId) return 'follow';
     }
     return 'sys';
 }
@@ -2472,7 +3012,7 @@ function notifyClassify(it) {
 function notifyTitle() {
     if (!notifyData.ok) return '登录后才能读取通知数（点一下去消息中心）';
     const c = notifyData.counts;
-    return '未读：@ 提及 ' + c.mention + ' · 回复 ' + c.reply + ' · 点赞 ' + c.like + ' · 系统 ' + c.sys;
+    return '未读：回复与 @ ' + c.reply + ' · 收到的赞 ' + c.like + ' · 关注动态 ' + c.follow + ' · 系统 ' + c.sys;
 }
 
 function paintNotify() {
@@ -2493,43 +3033,75 @@ function paintNotify() {
     card.title = notifyTitle();
 }
 
+function notifyEmptyCounts() { return { reply: 0, like: 0, follow: 0, sys: 0 }; }
+
+/* 计数来源优先级：
+   1) /api/v1/notification-summary 的 unreadCountByType —— 站点自己也在用，数字与 tab 完全一致；
+   2) 接口不可用（旧站点、未登录、字段改名）时退回拉通知列表自己归组，保证不空白。 */
 function loadNotify(force) {
     const now = Date.now();
     if (!force && notifyData.at && now - notifyData.at < NOTIFY_TTL) return;
     if (notifyData.pending) return;
     notifyData.pending = true;
-    fetch('/api/v1/notifications?limit=50', { credentials: 'same-origin', signal: AbortSignal.timeout(8000) })
+
+    const settle = (ok, counts) => {
+        notifyData = { at: Date.now(), ok: ok, pending: false, counts: counts || notifyEmptyCounts() };
+        paintNotify();
+    };
+
+    const fromList = () => fetch('/api/v1/notifications?limit=50', { credentials: 'same-origin', signal: AbortSignal.timeout(8000) })
         .then((r) => {
             if (r.status === 401 || r.status === 403) throw new Error('login');
             return r.ok ? r.json() : null;
         })
         .then((j) => {
             const arr = Array.isArray(j) ? j : ((j && (j.items || j.notifications || j.data || j.results)) || []);
-            const c = { mention: 0, reply: 0, like: 0, sys: 0 };
+            const c = notifyEmptyCounts();
             arr.forEach((it) => {
                 if (!it || it.readAt) return;
                 const kind = notifyClassify(it);
                 if (kind === 'sys') {
                     const raw = notifyTypeText(it).trim();
-                    if (raw && !notifySeenTypes.has(raw)) {
+                    if (raw && !NOTIFY_TYPE_GROUP[raw.toUpperCase()] && !notifySeenTypes.has(raw)) {
                         notifySeenTypes.add(raw);
                         try { console.debug('[pickcat] 未识别的通知类型：', raw, it); } catch (e) { /* ignore */ }
                     }
                 }
                 c[kind]++;
             });
-            notifyData = { at: Date.now(), ok: true, pending: false, counts: c };
+            settle(true, c);
         })
-        .catch(() => {
-            notifyData = { at: Date.now(), ok: false, pending: false, counts: { mention: 0, reply: 0, like: 0, sys: 0 } };
+        .catch(() => settle(false, null));
+
+    fetch('/api/v1/notification-summary', { credentials: 'same-origin', signal: AbortSignal.timeout(6000) })
+        .then((r) => {
+            if (r.status === 401 || r.status === 403) throw new Error('login');
+            return r.ok ? r.json() : null;
         })
-        .then(() => paintNotify());
+        .then((j) => {
+            const byType = j && (j.unreadCountByType || j.unread_count_by_type);
+            if (!byType || typeof byType !== 'object') throw new Error('no-summary');
+            const c = notifyEmptyCounts();
+            Object.keys(byType).forEach((t) => {
+                const n = Number(byType[t]) || 0;
+                const key = String(t).toUpperCase();
+                const g = NOTIFY_TYPE_GROUP[key];
+                if (!g && n && !notifySeenTypes.has(key)) {
+                    notifySeenTypes.add(key);
+                    try { console.debug('[pickcat] 未识别的通知类型：', t); } catch (e) { /* ignore */ }
+                }
+                if (!n) return;
+                c[g || 'sys'] += n;
+            });
+            settle(true, c);
+        })
+        .catch(() => fromList());
 }
 
 const NOTIFY_ICONS = {
-    mention: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></svg>',
     reply: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
     like: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg>',
+    follow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="9.5" cy="8" r="3.6"/><path d="M3.5 20a6 6 0 0 1 12 0"/><path d="M18.5 8.5v6"/><path d="M21.5 11.5h-6"/></svg>',
     sys: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg>',
 };
 
@@ -2539,7 +3111,6 @@ function startNotifyWatch() {
     notifyLastHref = location.href;
     loadNotify(true);
     notifyPollTimer = setInterval(() => {
-        if (document.visibilityState !== 'visible') return;
         if (!document.getElementById(WIDGET_HOST_ID)) return;
         if (location.href !== notifyLastHref) { notifyLastHref = location.href; loadNotify(true); return; }
         loadNotify(true);
@@ -2569,7 +3140,7 @@ function notifyDot(k) {
     const txt = notifyData.ok ? String(c[k] || 0) : '–';
     const zero = notifyData.ok && !c[k];
     const icon = NOTIFY_ICONS[k] || NOTIFY_ICONS.sys;
-    return '<span class="nf' + (zero ? ' zero' : '') + '" data-k="' + k + '" title="' + ({ mention: '@ 提及', reply: '回复', like: '点赞', sys: '系统通知' }[k] || '') + '"><i>' + icon + '</i><b class="nf-n">' + txt + '</b></span>';
+    return '<span class="nf' + (zero ? ' zero' : '') + '" data-k="' + k + '" title="' + (NOTIFY_LABEL[k] || '') + '"><i>' + icon + '</i><b class="nf-n">' + txt + '</b></span>';
 }
 
 function renderWidgetDock() {    let items = (config.widgets || []).filter((it) => WIDGET_DEFS[it.id]);
@@ -2682,7 +3253,7 @@ function renderWidgetDock() {    let items = (config.widgets || []).filter((it) 
         if (it.id === 'notify') {
             return '<button class="w-card w-notify" style="' + area + '" type="button" title="' + notifyTitle() + '">' +
                 '<span class="ico">🔔</span><span class="nf-row">' +
-                notifyDot('mention') + notifyDot('reply') + notifyDot('like') + notifyDot('sys') +
+                notifyDot('reply') + notifyDot('like') + notifyDot('follow') + notifyDot('sys') +
                 '</span><span class="detail">' + notifyTitle() + '</span></button>';
         }
         const label = barMode ? '' : (def.w >= 3 ? '功德 ' : '');
@@ -2741,11 +3312,11 @@ function renderWidgetDock() {    let items = (config.widgets || []).filter((it) 
             .w-notify .nf { display: inline-flex; align-items: center; gap: 2px; font-size: 10.5px; font-weight: 800; line-height: 1; }
             .w-notify .nf i { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }
             .w-notify .nf i svg { width: 13px; height: 13px; display: block; }
-            .w-notify .nf[data-k="mention"] { color: #3b82f6; }
+            .w-notify .nf[data-k="follow"] { color: #3b82f6; }
             .w-notify .nf[data-k="reply"] { color: #22c55e; }
             .w-notify .nf[data-k="like"] { color: #ef4444; }
             .w-notify .nf[data-k="sys"] { color: #a855f7; }
-            .w-notify .nf[data-k="mention"] i svg { filter: drop-shadow(0 0 3px rgba(59,130,246,.45)); }
+            .w-notify .nf[data-k="follow"] i svg { filter: drop-shadow(0 0 3px rgba(59,130,246,.45)); }
             .w-notify .nf[data-k="reply"] i svg { filter: drop-shadow(0 0 3px rgba(34,197,94,.45)); }
             .w-notify .nf[data-k="like"] i svg { filter: drop-shadow(0 0 3px rgba(239,68,68,.45)); }
             .w-notify .nf[data-k="sys"] i svg { filter: drop-shadow(0 0 3px rgba(168,85,247,.45)); }
@@ -2781,7 +3352,14 @@ function renderWidgetDock() {    let items = (config.widgets || []).filter((it) 
         });
     }
     const nfCard = shadow.querySelector('.w-notify');
-    if (nfCard) nfCard.addEventListener('click', () => { location.href = '/notifications'; });
+    if (nfCard) {
+        nfCard.addEventListener('click', (ev) => {
+            const dot = ev.target && ev.target.closest ? ev.target.closest('.nf') : null;
+            const k = dot && dot.getAttribute('data-k');
+            const tab = k && NOTIFY_TAB[k];
+            location.href = tab ? '/notifications?tab=' + tab : '/notifications';
+        });
+    }
     bindWidgetExpansion(host);
     host.__rendered = true;
     loadWeather();
@@ -3929,7 +4507,7 @@ function pcPostInfo(t, label) {
         viewCount: Number(t.viewCount) || 0,
         likeCount: Number(t.likeCount) || 0,
         replyCount: Number(t.replyCount) || 0,
-        url: 'https://pickcat.dao3.fun/forum/post/' + encodeURIComponent(t.id || '')
+        url: SITE_ORIGIN + '/forum/post/' + encodeURIComponent(t.id || '')
     };
 }
 function pcPickTop(list, field) {
@@ -4380,11 +4958,27 @@ function pcStorageSet(obj) {
 const PC_UPDATE_TOPIC_ID = '01a114db-5507-7fb6-8fba-471fc74646d0';
 const PC_UPDATE_ZIP = 'https://github.com/Helencpu/pickcat-plus-liquid-glass/archive/refs/heads/main.zip';
 
+// 版本号统一按「主.中.小.补丁」四段读：远端写 1.3.9、1.4.8.2、v1.3.9.4-beta 都归一
+function pcVerParts(v) {
+    const raw = String(v == null ? '' : v).trim().replace(/^v/i, '').split(/[^0-9]+/);
+    const out = [];
+    for (let i = 0; i < 4; i++) {
+        const n = parseInt(raw[i], 10);
+        out.push(isFinite(n) && n > 0 ? n : 0);
+    }
+    return out;
+}
+
+function pcNormVer(v) {
+    const p = pcVerParts(v);
+    return p[0] + '.' + p[1] + '.' + p[2] + '.' + p[3];
+}
+
 function pcCmpVer(a, b) {
-    const x = String(a || '').split('.').map(function (n) { return parseInt(n, 10) || 0; });
-    const y = String(b || '').split('.').map(function (n) { return parseInt(n, 10) || 0; });
-    for (let i = 0; i < Math.max(x.length, y.length); i++) {
-        const d = (x[i] || 0) - (y[i] || 0);
+    const x = pcVerParts(a);
+    const y = pcVerParts(b);
+    for (let i = 0; i < 4; i++) {
+        const d = x[i] - y[i];
         if (d) return d > 0 ? 1 : -1;
     }
     return 0;
@@ -4431,7 +5025,7 @@ function pcNotifySummary(sum) {
                 id: 'summary-' + sum.month,
                 title: '📊 PICKCAT ' + sum.label + '总结已生成',
                 body: body.slice(0, 190),
-                url: 'https://pickcat.dao3.fun/#pickcat-summary-' + sum.month,
+                url: SITE_ORIGIN + '/#pickcat-summary-' + sum.month,
                 action: 'summary',
                 month: sum.month
             }]
@@ -4646,6 +5240,9 @@ const CLAIM_KEY_TYPES = {
     pickcatLogoDark: 'text',
     pickcatMaskEnabled: 'bool',
     pickcatGlassSite: 'bool',
+    pickcatGlassStyle: 'enum',
+    pickcatBgBlur: 'bool',
+    pickcatMotion: 'bool',
     pickcatPostPopup: 'bool',
     pickcatBellPreview: 'bool',
     pickcatCursor: 'cursor',
@@ -4660,6 +5257,7 @@ const CLAIM_KEY_TYPES = {
     pickcatMuyuCount: 'text'
 };
 const CURSOR_ENUM = ['default', 'style1', 'style2', 'style3', 'style6', 'custom'];
+const GLASS_STYLE_ENUM = ['frosted', 'clear'];
 
 // 官方放在社区清单里的示例条目：这几个 id 允许保留「官方」标识（写死在这里，社区无法冒充）
 const TRUSTED_COMMUNITY_IDS = ['theme-neon'];
@@ -4687,6 +5285,7 @@ function claimValueOk(key, value) {
     if (!t) return undefined;
     if (t === 'bool') return (value === true || value === false) ? value : undefined;
     if (t === 'cursor') return (typeof value === 'string' && CURSOR_ENUM.indexOf(value) >= 0) ? value : undefined;
+    if (t === 'enum') return (typeof value === 'string' && GLASS_STYLE_ENUM.indexOf(value) >= 0) ? value : undefined;
     if (t === 'text') {
         if (typeof value !== 'string' || value.length > 200000) return undefined;
         return value;
@@ -5831,6 +6430,7 @@ function createSettingsPanel() {
                 transition: transform 0.3s var(--ease-apple), border-color 0.25s, box-shadow 0.3s;
             }
             .cursor-item:hover { transform: translateY(-1px); }
+            .glass-grid { grid-template-columns: repeat(2, 1fr); }
             .cursor-item.active { border-color: var(--primary); background: var(--accent-ring-soft); color: var(--primary); font-weight: bold; box-shadow: inset 0 1px 0 rgba(255,255,255,0.5), 0 0 0 3px var(--accent-ring); }
 
             .suffix-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
@@ -6101,6 +6701,38 @@ function createSettingsPanel() {
                             </div>
                             <label class="toggle-switch">
                                 <input type="checkbox" id="glassSiteToggle">
+                                <span class="toggle-slider"></span>
+                            </label>
+                        </div>
+                        <div id="glassStyleArea">
+                            <div class="row-card" style="flex-direction: column; align-items: stretch;">
+                                <div class="row-info">
+                                    <div class="row-title">玻璃质感</div>
+                                    <div class="row-desc">磨砂玻璃：整片朦胧白雾；通透玻璃：接近液态玻璃，边缘光折射、中间像水珠一样透明</div>
+                                </div>
+                                <div class="cursor-grid glass-grid" id="glassStyleGrid">
+                                    <div class="cursor-item" data-val="frosted">磨砂玻璃</div>
+                                    <div class="cursor-item" data-val="clear">通透玻璃</div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="row-card">
+                            <div class="row-info">
+                                <div class="row-title">背景高斯模糊</div>
+                                <div class="row-desc">只把背景图（含 GIF / 视频）糊掉，和磨砂玻璃互相独立，随时可开可关</div>
+                            </div>
+                            <label class="toggle-switch">
+                                <input type="checkbox" id="bgBlurToggle">
+                                <span class="toggle-slider"></span>
+                            </label>
+                        </div>
+                        <div class="row-card">
+                            <div class="row-info">
+                                <div class="row-title">灵动动画</div>
+                                <div class="row-desc">滚轮停下带一点惯性缓停，卡片像浮在空中；帖子 / 作品互切时先左滑出去，再从上到下从右侧滑进来</div>
+                            </div>
+                            <label class="toggle-switch">
+                                <input type="checkbox" id="motionToggle">
                                 <span class="toggle-slider"></span>
                             </label>
                         </div>
@@ -6491,19 +7123,19 @@ function createSettingsPanel() {
                             </p>
                             <div style="display:flex; flex-direction:column; gap:6px;">
                                 <a href="https://github.com/lszh2012/Pickcat-Plus" target="_blank" rel="noopener" style="color:var(--primary); font-size:13px; text-decoration:none;">👉 访问 GitHub 仓库</a>
-                                <a href="https://pickcat.dao3.fun/profile/01a0d3af-d524-7801-a9df-dea9be93072a" target="_blank" rel="noopener" style="color:var(--primary); font-size:13px; text-decoration:none;">🐾 我的 PICKCAT 主页</a>
+                                <a href="${SITE_ORIGIN}/profile/01a0d3af-d524-7801-a9df-dea9be93072a" target="_blank" rel="noopener" style="color:var(--primary); font-size:13px; text-decoration:none;">🐾 我的 PICKCAT 主页</a>
                             </div>
                         </div>
                         <div class="section-title" style="margin-top:14px;">现有版本</div>
                         <div class="row-card" style="flex-direction: column; align-items: flex-start; gap: 12px;">
-                            <h3 style="margin:0; color:var(--text-main);">pickcat PRO V1.3.8</h3>
+                            <h3 style="margin:0; color:var(--text-main);">pickcat PRO V1.4.0.2</h3>
                             <p style="margin:0; font-size:13px; color:var(--text-muted); line-height:1.6;">
                                 基于社区版定制的个人增强版：液态玻璃主题、苹果式动效，<br>
                                 支持站点 Logo 替换与自定义背景。由 Helencpu 独立维护。
                             </p>
                             <div style="display:flex; flex-direction:column; gap:6px;">
                                 <a href="https://github.com/Helencpu/pickcat-plus-liquid-glass" target="_blank" rel="noopener" style="color:var(--primary); font-size:13px; text-decoration:none;">👉 访问 GitHub 仓库</a>
-                                <a href="https://pickcat.dao3.fun/profile/01a11126-ecda-7e6a-a069-0e077f82f8f5" target="_blank" rel="noopener" style="color:var(--primary); font-size:13px; text-decoration:none;">🐾 我的 PICKCAT 主页</a>
+                                <a href="${SITE_ORIGIN}/profile/01a11126-ecda-7e6a-a069-0e077f82f8f5" target="_blank" rel="noopener" style="color:var(--primary); font-size:13px; text-decoration:none;">🐾 我的 PICKCAT 主页</a>
                             </div>
                         </div>
                         <div class="section-title" style="margin-top:14px;">更新检测</div>
@@ -6523,7 +7155,7 @@ function createSettingsPanel() {
                                 <button id="updateDownloadBtn" class="btn-secondary" style="display:none; flex:none;">一键下载</button>
                                 <span id="updateStatus" class="row-desc" style="flex:1; min-width:120px;">尚未检测</span>
                             </div>
-                            <a href="https://pickcat.dao3.fun/forum/post/01a114db-5507-7fb6-8fba-471fc74646d0" target="_blank" rel="noopener" style="font-size:12px; color:var(--primary); text-decoration:none;">查看更新帖 →</a>
+                            <a href="${SITE_ORIGIN}/forum/post/01a114db-5507-7fb6-8fba-471fc74646d0" target="_blank" rel="noopener" style="font-size:12px; color:var(--primary); text-decoration:none;">查看更新帖 →</a>
                         </div>
                         <div class="section-title" style="margin-top:14px;">设置包</div>
                         <div class="row-card" style="flex-direction: column; align-items: stretch; gap: 10px;">
@@ -6949,6 +7581,10 @@ function createSettingsPanel() {
     const bgMediaStatus = shadow.getElementById('bgMediaStatus');
     const maskToggle = shadow.getElementById('maskToggle');
     const glassSiteToggle = shadow.getElementById('glassSiteToggle');
+    const glassStyleArea = shadow.getElementById('glassStyleArea');
+    const glassStyleItems = shadow.querySelectorAll('#glassStyleGrid .cursor-item');
+    const bgBlurToggle = shadow.getElementById('bgBlurToggle');
+    const motionToggle = shadow.getElementById('motionToggle');
     const postPopupToggle = shadow.getElementById('postPopupToggle');
     const bellPreviewToggle = shadow.getElementById('bellPreviewToggle');
     const aiBadgeToggle = shadow.getElementById('aiBadgeToggle');
@@ -7166,6 +7802,16 @@ function createSettingsPanel() {
                 if (item.dataset.val === currentCursor) item.classList.add('active');
                 else item.classList.remove('active');
             });
+
+            const curGlassStyle = res.pickcatGlassStyle === 'clear' ? 'clear' : 'frosted';
+            glassStyleItems.forEach((item) => {
+                if (item.dataset.val === curGlassStyle) item.classList.add('active');
+                else item.classList.remove('active');
+            });
+            if (glassSiteToggle) glassSiteToggle.checked = res.pickcatGlassSite === true;
+            if (glassStyleArea) glassStyleArea.classList.toggle('disabled-area', res.pickcatGlassSite !== true);
+            if (bgBlurToggle) bgBlurToggle.checked = res.pickcatBgBlur === true;
+            if (motionToggle) motionToggle.checked = res.pickcatMotion === true;
 
             const isSuffixOn = res.pickcat_enabled === true;
             suffixEnableToggle.checked = isSuffixOn;
@@ -7404,8 +8050,27 @@ function createSettingsPanel() {
         }
         saveState('pickcatLogoOn', e.target.checked, true);
     });
-    glassSiteToggle.addEventListener('change', (e) => saveState('pickcatGlassSite', e.target.checked, true));
+    glassSiteToggle.addEventListener('change', (e) => {
+        if (glassStyleArea) glassStyleArea.classList.toggle('disabled-area', !e.target.checked);
+        config.glassSite = e.target.checked;
+        // 立刻重算一次，不等 storage 回调，切开关当场生效
+        applyGlassSite(config.glassSite, config.bgUrl, config.bgBase64, config.glassStyle);
+        saveState('pickcatGlassSite', e.target.checked, true);
+    });
+    glassStyleItems.forEach((item) => {
+        item.addEventListener('click', () => {
+            if (item.classList.contains('active')) return;
+            glassStyleItems.forEach((i) => i.classList.remove('active'));
+            item.classList.add('active');
+            const next = item.dataset.val === 'clear' ? 'clear' : 'frosted';
+            config.glassStyle = next;
+            applyGlassSite(config.glassSite, config.bgUrl, config.bgBase64, next);
+            saveState('pickcatGlassStyle', next, true);
+        });
+    });
     postPopupToggle.addEventListener('change', (e) => saveState('pickcatPostPopup', e.target.checked, true));
+    if (bgBlurToggle) bgBlurToggle.addEventListener('change', (e) => saveState('pickcatBgBlur', e.target.checked, true));
+    if (motionToggle) motionToggle.addEventListener('change', (e) => saveState('pickcatMotion', e.target.checked, true));
     bellPreviewToggle.addEventListener('change', (e) => saveState('pickcatBellPreview', e.target.checked, true));
     if (aiBadgeToggle) aiBadgeToggle.addEventListener('change', (e) => saveState('pickcatAiBadge', e.target.checked, false));
     if (aiHideToggle) aiHideToggle.addEventListener('change', (e) => saveState('pickcatAiHide', e.target.checked, false));
@@ -7443,7 +8108,7 @@ function createSettingsPanel() {
     const updateStatusEl = shadow.getElementById('updateStatus');
     const UPDATE_AUTO_KEY = 'pickcatUpdateAuto';
     const UPDATE_INFO_KEY = 'pickcatUpdateInfo';
-    let CUR_VER = '1.3.8';
+    let CUR_VER = '1.4.0.2';
     try { CUR_VER = chrome.runtime.getManifest().version || CUR_VER; } catch (e) { /* ignore */ }
 
     function updateSay(text, tone) {
@@ -7462,6 +8127,8 @@ function createSettingsPanel() {
                 updateSay('更新帖里没找到版本号', 'bad');
                 return;
             }
+            // 远端帖子里可能只写三段（1.3.9）或带前缀，这里统一补成四段再比
+            info.version = pcNormVer(info.version);
             const diff = pcCmpVer(info.version, CUR_VER);
             try { chrome.storage.local.set({ [UPDATE_INFO_KEY]: { latest: info.version, at: Date.now() } }); } catch (e) { }
             if (diff > 0) {
@@ -7492,7 +8159,7 @@ function createSettingsPanel() {
             if (updateAutoToggle) updateAutoToggle.checked = auto;
             const info = res[UPDATE_INFO_KEY];
             if (info && info.latest && pcCmpVer(info.latest, CUR_VER) > 0) {
-                updateSay('发现新版本 v' + info.latest + '（当前 v' + CUR_VER + '）', 'bad');
+                updateSay('发现新版本 v' + pcNormVer(info.latest) + '（当前 v' + pcNormVer(CUR_VER) + '）', 'bad');
                 if (updateDownloadBtn) updateDownloadBtn.style.display = 'inline-block';
             }
             const stale = !info || Date.now() - (info.at || 0) > 6 * 60 * 60 * 1000;
@@ -7922,7 +8589,7 @@ function createSettingsPanel() {
 // ==========================================
 function loadAllConfigs(callback) {
     chrome.storage.local.get([
-        'pickcatBgUrl', 'pickcatBgBase64', 'pickcatBgMedia', 'pickcatMaskEnabled', 'pickcatCursor', 'pickcatCustomCursor', 'pickcatLogo', 'pickcatLogoOn', 'pickcatLogoSplit', 'pickcatLogoLight', 'pickcatLogoDark', 'pickcatGlassSite', 'pickcatPostPopup', 'pickcatBellPreview',
+        'pickcatBgUrl', 'pickcatBgBase64', 'pickcatBgMedia', 'pickcatMaskEnabled', 'pickcatCursor', 'pickcatCustomCursor', 'pickcatLogo', 'pickcatLogoOn', 'pickcatLogoSplit', 'pickcatLogoLight', 'pickcatLogoDark', 'pickcatGlassSite', 'pickcatGlassStyle', 'pickcatBgBlur', 'pickcatMotion', 'pickcatPostPopup', 'pickcatBellPreview',
         'pickcatHideCat', 'pickcatKitten4', 'pickcatShortcutSet', 'pickcatCategoryList', 'pickcatCreationGrid',
         'pickcatAiBadge', 'pickcatAiHide', 'pickcatAiThreshold', 'pickcatAiBlockedPosts', 'pickcatAiBlockedAuthors', 'pickcatAiImage', 'pickcatPacksInstalled',
         'pickcatWidgets', 'pickcatWidgetsV', 'pickcatMuyuCount', 'pickcatCountdown', CLAIMS_KEY
@@ -7952,6 +8619,9 @@ function loadAllConfigs(callback) {
         config.logoLight = res.pickcatLogoLight || '';
         config.logoDark = res.pickcatLogoDark || '';
         config.glassSite = pick('pickcatGlassSite', res.pickcatGlassSite === true) === true;
+        config.glassStyle = pick('pickcatGlassStyle', res.pickcatGlassStyle === 'clear' ? 'clear' : 'frosted') === 'clear' ? 'clear' : 'frosted';
+        config.bgBlur = pick('pickcatBgBlur', res.pickcatBgBlur === true) === true;
+        config.motion = pick('pickcatMotion', res.pickcatMotion === true) === true;
         config.postPopup = pick('pickcatPostPopup', res.pickcatPostPopup !== false) === true;
         config.bellPreview = pick('pickcatBellPreview', res.pickcatBellPreview === true) === true;
         const widgetsParsed = parseWidgets(pick('pickcatWidgets', res.pickcatWidgets));
@@ -7962,7 +8632,9 @@ function loadAllConfigs(callback) {
 
         applyBackground(config.bgUrl, config.bgBase64, config.maskEnabled);
         applyLogo();
-        applyGlassSite(config.glassSite, config.bgUrl, config.bgBase64);
+        applyGlassSite(config.glassSite, config.bgUrl, config.bgBase64, config.glassStyle);
+        applyBgBlur(config.bgBlur);
+        applyMotion(config.motion);
         // 动态背景的本地文件在 IndexedDB 里，取到 Blob 才能造 objectURL，取完再铺一次
         if (config.bgMedia) {
             resolveBgMedia((miss) => {
@@ -7970,7 +8642,9 @@ function loadAllConfigs(callback) {
                     console.warn('[pickcat] 动态背景的本地文件读不出来（' + miss + '），已回退到静态背景');
                 }
                 applyBackground(config.bgUrl, config.bgBase64, config.maskEnabled);
-                applyGlassSite(config.glassSite, config.bgUrl, config.bgBase64);
+                applyGlassSite(config.glassSite, config.bgUrl, config.bgBase64, config.glassStyle);
+        applyBgBlur(config.bgBlur);
+        applyMotion(config.motion);
             });
         }
         applyPostPopup(config.postPopup);
@@ -8076,7 +8750,9 @@ try {
     const onSystemThemeChange = () => {
         syncShadowTheme();
         applyBackground(config.bgUrl, config.bgBase64, config.maskEnabled);
-        applyGlassSite(config.glassSite, config.bgUrl, config.bgBase64);
+        applyGlassSite(config.glassSite, config.bgUrl, config.bgBase64, config.glassStyle);
+        applyBgBlur(config.bgBlur);
+        applyMotion(config.motion);
         applyLogo();   // 亮/暗可能是两张不同的自定义 logo，跟着换
     };
     if (systemThemeQuery.addEventListener) {
@@ -8094,7 +8770,7 @@ try {
 
 chrome.storage.onChanged.addListener((changes) => {
     if (
-        changes.pickcatBgUrl || changes.pickcatBgBase64 || changes.pickcatBgMedia || changes.pickcatMaskEnabled || changes.pickcatLogo || changes.pickcatLogoOn || changes.pickcatLogoSplit || changes.pickcatLogoLight || changes.pickcatLogoDark || changes.pickcatGlassSite || changes.pickcatPostPopup || changes.pickcatBellPreview ||
+        changes.pickcatBgUrl || changes.pickcatBgBase64 || changes.pickcatBgMedia || changes.pickcatMaskEnabled || changes.pickcatLogo || changes.pickcatLogoOn || changes.pickcatLogoSplit || changes.pickcatLogoLight || changes.pickcatLogoDark || changes.pickcatGlassSite || changes.pickcatGlassStyle || changes.pickcatBgBlur || changes.pickcatMotion || changes.pickcatPostPopup || changes.pickcatBellPreview ||
         changes.pickcatCursor || changes.pickcatCustomCursor ||
         changes.pickcatHideCat || changes.pickcatKitten4 || changes.pickcatShortcutSet || 
         changes.pickcatCategoryList || changes.pickcatCreationGrid || changes.pickcatWidgets
@@ -8212,7 +8888,7 @@ const Workshop = (function () {
     const CATALOG_SOFT_TTL = 10 * 60 * 1000;
     const CATALOG_LOCAL_TTL = 30 * 60 * 1000;
     const REPO_URL = 'https://github.com/lszh2012/Pickcat-Plus';
-    const APPLY_KEYS = ['pickcatBgUrl', 'pickcatBgBase64', 'pickcatMaskEnabled', 'pickcatCursor', 'pickcatCustomCursor', 'pickcatLogo', 'pickcatLogoOn', 'pickcatLogoSplit', 'pickcatLogoLight', 'pickcatLogoDark', 'pickcatGlassSite', 'pickcatPostPopup', 'pickcatBellPreview', 'pickcatKitten4', 'pickcatShortcutSet', 'pickcatWidgets', 'pickcatWidgetsV'];
+    const APPLY_KEYS = ['pickcatBgUrl', 'pickcatBgBase64', 'pickcatMaskEnabled', 'pickcatCursor', 'pickcatCustomCursor', 'pickcatLogo', 'pickcatLogoOn', 'pickcatLogoSplit', 'pickcatLogoLight', 'pickcatLogoDark', 'pickcatGlassSite', 'pickcatGlassStyle', 'pickcatBgBlur', 'pickcatMotion', 'pickcatPostPopup', 'pickcatBellPreview', 'pickcatKitten4', 'pickcatShortcutSet', 'pickcatWidgets', 'pickcatWidgetsV'];
     const ID_RE = /^[a-z0-9][a-z0-9._-]{1,48}$/;
     const PATH_RE = /^[A-Za-z0-9._\/-]+$/;
     const HOST_RE = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
@@ -9878,14 +10554,21 @@ const Workshop = (function () {
     // 旧版本（没有版本号标记）留下的痕迹，用来区分「升级」和「全新安装」
     const LEGACY_KEYS = ['pickcatBgUrl', 'pickcatMaskEnabled', 'pickcatCursor', 'pickcatCustomCursor'];
 
+    // 升级提示用：同样按四段（主.中.小.补丁）比，缺的位当 0
     function cmpVer(a, b) {
-        const pa = String(a || '0').split('.');
-        const pb = String(b || '0').split('.');
-        const len = Math.max(pa.length, pb.length);
-        for (let i = 0; i < len; i++) {
-            const x = parseInt(pa[i], 10) || 0;
-            const y = parseInt(pb[i], 10) || 0;
-            if (x !== y) return x > y ? 1 : -1;
+        function parts(v) {
+            const raw = String(v == null ? '' : v).trim().replace(/^v/i, '').split(/[^0-9]+/);
+            const out = [];
+            for (let i = 0; i < 4; i++) {
+                const n = parseInt(raw[i], 10);
+                out.push(isFinite(n) && n > 0 ? n : 0);
+            }
+            return out;
+        }
+        const pa = parts(a);
+        const pb = parts(b);
+        for (let i = 0; i < 4; i++) {
+            if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
         }
         return 0;
     }
